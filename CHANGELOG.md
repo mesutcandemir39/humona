@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `tools/docs_lint.py`: stdlib docs-lint for the 4.0 PRDs, ADRs, audits, roadmap gates, test layout,
+  release checklist and secret-shaped strings (PRD-000). Tests in `tests/unit/test_docs_lint.py`.
+- The eight test directories of PRD-000 section 9.4 under `tests/`.
+
+### Changed
+- Public CI runs on four platforms (adds the Intel macOS runner), runs the docs-lint tests, and runs
+  docs-lint on Linux.
+
 ## 3.0.1 — 2026-10-21 — installable from PyPI and npm
 PATCH: nothing you type changes meaning. The engine is the same; what changed is that the two
 registry packages now carry a working install instead of a pointer.

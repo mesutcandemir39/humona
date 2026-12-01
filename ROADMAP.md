@@ -1,3 +1,135 @@
+# Roadmap
+
+## humona 4.0
+
+Source: design document v2 (2026-11-27), sections 14 (phases) and 18 (PRD list); PRD-000 sections 9.2
+and 9.3. Full quality rules: `docs/quality.md`. Document index: `docs/README.md`.
+
+Versions:
+
+- 3.1: Python fixes, PRD-001 to PRD-005.
+- 4.0-alpha: phases P0 to P2.
+- 4.0-beta: phases P3 to P5.
+- 4.0: phases P6 to P7.
+- 4.x: team vault, paid cloud tier.
+
+Gate rule: a phase starts only when the previous phase's audit is PASS and Mesut has signed off
+(PRD-000 section 9.6; R-000-7).
+
+Status values: `planned`, `draft`, `approved`, `in-progress`, `done`, `audited` (PRD-000 section 9.2).
+The audit column is filled by the auditor (`docs/audit/<id>-audit.md`, `docs/audit/phase-<n>.md`).
+
+Phase assignment (Opus review, 2026-11-27): design section 14 names the phase content but not
+every PRD. PRD-055 (eval) is in P0, because every phase gate compares eval precision with the
+previous release and the 3.0.1 baseline must exist first. PRD-090 (migration) is in P2, because
+4.0-alpha is the first build users (us first) switch to. PRD-071 (permissions and audit log) is in
+P3, because the MCP server and the memory proxy expose memory to other models and harnesses.
+PRD-070 stays in P5 with the learning brain, PRD-080 in P6, PRD-091 in P7. To be confirmed by Mesut
+before P0 starts. Confirmed by Mesut 2026-11-27.
+
+### pre-P0 docs
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 000 | Quality system | in-progress | |
+
+### 3.1 Python fixes
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 001 | Project-guess gate | approved | |
+| 002 | Recall relevance and recall log | approved | |
+| 003 | `humona mv` and dead paths | approved | |
+| 004 | Similar-note warning | approved | |
+| 005 | Multi-project episodes | approved | |
+
+### P0 Spec and golden tests
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 010 | Memory Spec v1 | approved | |
+| 011 | Golden tests (3.x behaviour) | approved | |
+| 055 | Eval | approved | |
+
+### P1 Rust core and CLI parity
+
+Phase status: planned. Hook budget: hint p95 under 30 ms on four targets.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 020 | Rust core | approved | |
+| 021 | CLI parity | approved | |
+
+### P2 humonad, MCP and Claude Code skills
+
+Phase status: planned. First milestone: full use from chat.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 022 | humonad | approved | |
+| 023 | MCP server | approved | |
+| 024 | Claude Code skills and slash commands | approved | |
+| 090 | Migrate 3.x to 4.0 | approved | |
+
+### P3 Adapters, proxy and conformance
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 030 | Harness adapters and `connect` | approved | |
+| 031 | Memory proxy | approved | |
+| 032 | Instruction-file rendering | approved | |
+| 071 | Permissions and audit | approved | |
+
+### P4 Sync hub and encryption
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 040 | Sync and backup hub | approved | |
+| 041 | Encryption | approved | |
+| 042 | Remote machines | approved | |
+
+### P5 Learning brain, Soul and agents
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 050 | Utility learning | approved | |
+| 051 | Correction capture | approved | |
+| 052 | Dream cycle | approved | |
+| 053 | Skill distillation | approved | |
+| 054 | Hebbian links and decay | approved | |
+| 060 | Soul | approved | |
+| 061 | Agent souls and sync | approved | |
+| 062 | Agent runtime and worktrees | approved | |
+| 070 | Versioning (history, diff, fork, rewind) | approved | |
+
+### P6 Control panel app
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 080 | Control panel app | approved | |
+
+### P7 Installers and release
+
+Phase status: planned.
+
+| ID | Title | Status | Audit file |
+|---|---|---|---|
+| 091 | Installers and packages | approved | |
+
+## 3.x roadmap (2026-10-21)
+
 # Roadmap — what goes in before this is published, and what stays out
 
 Written 2026-10-21, after measuring this engine against the three systems worth comparing to

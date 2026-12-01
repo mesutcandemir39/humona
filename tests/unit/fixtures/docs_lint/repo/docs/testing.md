@@ -1,0 +1,3 @@
+# Fixture stub
+
+Status: stub

@@ -1317,6 +1317,8 @@ class TestInstallLayout(BrainCase):
                             capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(ex.returncode, 0, ex.stdout + ex.stderr)
         self.assertTrue((code / "AGENTS.md").exists(), "the agent install guide must ship")
+        # a file Finder drops into skills/ is not a skill: doctor once reported "(not installed)" for it
+        (code / "skills" / ".DS_Store").write_bytes(b"\0")
         env = {k: v for k, v in os.environ.items()
                if k not in ("HUMONA_VAULT", "HUMONA_STATE", "BRAIN_VAULT", "BRAIN_STATE", "HUMONA_CC_PROJECTS", "VIRTUAL_ENV")}
         env["HOME"] = str(home)

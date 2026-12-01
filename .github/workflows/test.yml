@@ -14,7 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The four platforms of PRD-000 section 9.7: Linux x64, macOS arm64, Windows x64, macOS x64.
+        # macos-15-intel is the GitHub-hosted Intel label; PRD-000 Q3 confirms it at P1 start.
+        os: [ubuntu-latest, macos-latest, windows-latest, macos-15-intel]
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v5
@@ -23,6 +25,9 @@ jobs:
           python-version: ${{ matrix.python }}
       # The engine is stdlib-only and the suite runs in a throwaway vault: no install step.
       - run: python tests/test_humona.py
+      - run: python -m unittest discover -s tests/unit
+      - run: python tools/docs_lint.py
+        if: runner.os == 'Linux'
 
   # The install the README and AGENTS.md promise, run on a profile that has never seen this tool.
   # It lives in its own job because the installer writes to the user profile (and on Windows edits

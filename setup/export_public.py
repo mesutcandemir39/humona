@@ -16,6 +16,7 @@ INCLUDE = ["engine", "setup", "skills", "tests", "tools", "docs",
            ".claude-plugin", "hooks", "bin", ".mcp.json",
            "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CLAUDE.md", "AGENTS.md", "ROADMAP.md",
            "SECURITY.md", "VERSIONING.md", "LICENSE", "release.json", "pyproject.toml",
+           "packaging", "ACCESSIBILITY.md", "CODE_OF_CONDUCT.md",
            ".gitattributes", ".gitignore"]
 PUBLIC_NAME = "humona"   # the private vault stays `claude-brain`; the published code is this
 # CI lives only in the published copy: a private vault burns Actions minutes on every push,

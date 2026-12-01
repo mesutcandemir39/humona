@@ -3442,9 +3442,12 @@ def cmd_doctor(a):
           "measured: 5k notes ≈1.5 s per search, 20k ≈6 s — archive old corpora "
           "(`humona archive`) or add a derived SQLite FTS index before the hint hook slows down")
     sk = CODE / "skills"   # skills ship with the code, not with the user's memory
-    missing = [d.name for d in sk.iterdir() if (d / "SKILL.md").exists()
-               and (Path.home() / ".claude" / "skills" / d.name / "SKILL.md").read_bytes() != (d / "SKILL.md").read_bytes()
-               ] if sk.exists() and all((Path.home() / ".claude" / "skills" / d.name / "SKILL.md").exists() for d in sk.iterdir()) else ["(not installed)"]
+    # the same set install.py copies: folders with a SKILL.md (a stray .DS_Store is not a skill)
+    shipped = [d for d in sk.iterdir() if (d / "SKILL.md").exists()] if sk.exists() else []
+    installed = Path.home() / ".claude" / "skills"
+    missing = [d.name for d in shipped
+               if (installed / d.name / "SKILL.md").read_bytes() != (d / "SKILL.md").read_bytes()
+               ] if shipped and all((installed / d.name / "SKILL.md").exists() for d in shipped) else ["(not installed)"]
     check("skills installed & current", not missing,
           "run `python3 %s` (%s)" % (CODE / "setup" / "install.py", ", ".join(missing)))
     # The launcher is installed; whether this *process* sees it depends on the shell having

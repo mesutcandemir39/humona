@@ -2,7 +2,7 @@
 
 # Engine map — `engine/humona.py`
 
-3974 lines, 21 sections, standard library only. Everything before the first section (3 statements) is imports, paths and constants.
+3977 lines, 21 sections, standard library only. Everything before the first section (3 statements) is imports, paths and constants.
 
 | lines | section | what it holds |
 |---|---|---|
@@ -26,7 +26,7 @@
 | 2987–3156 | **multi-machine sync (git)** | `git`, `has_remote`, `SyncLock`, `repair_repo`, `fresh`, `set_status`, `safe_pull`, `sync_pull` … |
 | 3157–3265 | **code search (the vault's ranking, pointed at a repository)** | `code_files`, `cmd_code` |
 | 3266–3357 | **MCP (stdio, launched on demand)** | `mcp_call`, `cmd_mcp` |
-| 3358–3974 | **health / maintenance** | `header_fix`, `bad_headers`, `cmd_doctor`, `cmd_update`, `code_git`, `remote_version`, `upstream_tag`, `verify_tag` … |
+| 3358–3977 | **health / maintenance** | `header_fix`, `bad_headers`, `cmd_doctor`, `cmd_update`, `code_git`, `remote_version`, `upstream_tag`, `verify_tag` … |
 
 Rules that shape this file, from `CLAUDE.md`: standard library only; a hook may never block a session, so `urllib` and `difflib` are imported lazily and git runs in its own process group with a timeout; every model-chosen path goes through `inside()` (or `readable()` when the shared vault may answer), and `/memories` paths through `mt_path()`.
 

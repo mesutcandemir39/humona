@@ -4,7 +4,7 @@ Persistent memory for Claude Code: an Obsidian vault of markdown notes plus a st
 engine driven by hooks. The vault in `memory/` is the user's own memory; the code is `engine/humona.py`.
 
 ## Before changing anything
-- `python3 tests/test_humona.py` — 49 stdlib tests, ~30 s, no network. Run it before every push;
+- `python3 tests/test_humona.py` — 121 stdlib tests, ~95 s, no network. Run it before every push;
   this repo has **no CI** (private repos meter Actions minutes). `setup/export_public.py` ships the
   workflow to the public copy instead.
 - `humona doctor` — checks the installation (hooks, PATH, git, frontmatter, caps, secrets); every line must say `OK`.
