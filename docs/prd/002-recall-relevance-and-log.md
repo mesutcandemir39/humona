@@ -1,14 +1,14 @@
 ---
 id: "002"
 title: "Recall relevance and recall log"
-status: approved
+status: in-progress
 version: "3.1"
 phase: "3.1"
 owner: Mesut
 created: 2026-11-27
 updated: 2026-12-01
 depends_on: ["001"]
-adrs: []
+adrs: ["0059"]
 ---
 
 # PRD-002: Recall relevance and recall log
@@ -260,6 +260,7 @@ Coverage (every requirement and the tests that prove it):
 ## 17. Changelog of this PRD
 | Date | Version of this PRD | Change | By |
 |---|---|---|---|
+| 2026-12-01 | 1.1 | In progress: title rule (R-002-1), other-project rule (R-002-2), `state/recall-log.jsonl` with bounded size, `opened` events from `recall`, `humona recall-stats`; a read-only state directory no longer breaks the hook (the session ledger write is guarded too). T-002-1 to T-002-15 green on macOS arm64; T-002-8 is opt-in (`HUMONA_PERF=1` with `tests/perf/hint-baseline.json`). Two 3.x tests now use two shared words, because a lone rare body word no longer qualifies by design. ADR 0059 proposed | Claude Opus 5.5 (build) |
 | 2026-12-01 | 1.0 | Approved by Mesut. Questions in section 16 that wait for a measurement, spike or phase start stay open and are decided when that point comes | Mesut (approval) |
 | 2026-11-30 | 0.2 | Open questions decided by Mesut in review (section 16) | Claude Opus 5.5 (review) |
 | 2026-11-27 | 0.1 | First draft from plan item 2; no-hash decision recorded | Claude (drafted for Mesut) |

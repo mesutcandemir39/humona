@@ -221,7 +221,8 @@ class TestAutoRecall(BrainCase):
         return self.hook("hint", hook_event_name="UserPromptSubmit", prompt=prompt)
 
     def test_matching_prompt_gets_a_pointer(self):
-        out = self.recall("what is my github username again")
+        # two shared words ("github", "name"): since PRD-002 a single rare word counts only in the title
+        out = self.recall("what is my github name again")
         self.assertIn("<humona-recall>", out)
         self.assertIn("user-identity.md", out)
 
@@ -545,15 +546,15 @@ class TestContextBudget(BrainCase):
         return self.hook("hint", hook_event_name="UserPromptSubmit", session_id=sid, prompt=prompt)
 
     def test_the_same_pointer_is_not_injected_twice(self):
-        first = self.recall("what is my github username again")
+        first = self.recall("what is my github name again")
         self.assertIn("user-identity.md", first)
-        self.assertEqual("", self.recall("remind me of my github username").strip())
+        self.assertEqual("", self.recall("remind me of my github name").strip())
         # a different session starts with an empty ledger
-        self.assertIn("user-identity.md", self.recall("what is my github username again", sid="sess0002"))
+        self.assertIn("user-identity.md", self.recall("what is my github name again", sid="sess0002"))
 
     def test_session_start_claims_what_it_injected(self):
         self.hook("context", hook_event_name="SessionStart", source="startup", session_id="sess0003")
-        self.assertEqual("", self.recall("what is my github username again", sid="sess0003").strip())
+        self.assertEqual("", self.recall("what is my github name again", sid="sess0003").strip())
 
     def test_bodies_are_never_none_in_results(self):
         """Regression: the ranking cache made bodies lazy and auto-recall crashed on None."""
@@ -642,10 +643,200 @@ class TestBoardAndRouting(BrainCase):
         self.brain("remember", "-t", "semantic", "-p", "work-germany", "Client billing",
                    "The Munich client is invoiced monthly with Finanzamt-compliant PDFs.")
         self.brain("task", "add", "placeholder", "-p", "work-germany")
+        # no project name in the prompt, so only the score rule can fire (PRD-001); a throwaway
+        # vault scores far below the default floor, which is measured on a real vault
+        self.brain("autorecall", "--guess-min", "0")
         out = self.hook("hint", hook_event_name="UserPromptSubmit", session_id="route1",
                         prompt="prepare the munich client invoice pdf for this month")
         self.assertIn("humona-project-guess", out)
         self.assertIn("work-germany", out)
+        self.assertIn('gate=\\"score\\"', out)
+
+
+GOLDEN_001 = REPO / "tests" / "golden" / "001" / "recall-and-whose.json"
+GUESS_PROMPTS = [  # synthetic, shaped like the four observed prompts of PRD-001 plus project prompts
+    "sort the photos in the family folder into years and rename them",
+    "clean up the desktop and delete the old screenshots",
+    "make the svg logo component smaller in the header layout",
+    "how should the folder layout look and where do the projects go",
+    "prepare the munich client invoice pdf for this month",
+    "the hugo theme on my blog needs a darker header",
+    "homelab raspberry backup script fails at night",
+]
+
+
+class TestProjectGuessGate(BrainCase):
+    """PRD-001: the guess block needs a name hit, or an absolute score floor plus a 2x margin."""
+
+    def setUp(self):
+        super().setUp()
+        for proj, title, body in (
+                ("work-germany", "Client billing", "The Munich client is invoiced monthly with "
+                 "Finanzamt-compliant PDFs. Invoice numbers follow the year."),
+                ("work-germany", "Folder layout for invoices", "Invoices live in a folder per year; "
+                 "the layout keeps the client name first."),
+                ("personal-site", "Blog stack", "The personal blog is Hugo with a custom theme and "
+                 "an svg logo in the header."),
+                ("homelab", "Backup script", "The raspberry backup script runs at night and copies "
+                 "photos to the NAS.")):
+            self.brain("remember", "-t", "semantic", "-p", proj, "--new", title, body)
+        for proj in ("work-germany", "personal-site", "homelab"):
+            self.brain("task", "add", "placeholder", "-p", proj)
+
+    def hint(self, prompt, sid, cwd=None):
+        ev = dict(hook_event_name="UserPromptSubmit", session_id=sid, prompt=prompt)
+        if cwd:
+            ev["cwd"] = str(cwd)
+        out = self.hook("hint", **ev).strip()
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    def guess(self, prompt, sid, cwd=None):
+        m = re.search(r"<humona-project-guess[^>]*>.*?</humona-project-guess>", self.hint(prompt, sid, cwd), re.S)
+        return m.group(0) if m else ""
+
+    def gate(self, ranked, here, named, floor):
+        code = ("import json,sys; sys.path.insert(0, %r); import humona; "
+                "print(json.dumps(humona.guess_gate(%r, %r, set(%r), %r)))"
+                % (str(ENGINE.parent), ranked, here, sorted(named), floor))
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           env=self.env, cwd=str(self.tmp), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def project_dir(self, name):
+        d = self.tmp / "code" / name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def test_T001_1_observed_shapes_get_no_guess(self):
+        # T-001-1: no name in the prompt and the default floor -> no guess, from general or a project
+        for i, prompt in enumerate(GUESS_PROMPTS[:4]):
+            self.assertEqual(self.guess(prompt, "g1-%d" % i), "", prompt)
+            self.assertEqual(self.guess(prompt, "g1p-%d" % i, self.project_dir("personal-site")), "", prompt)
+
+    def test_T001_2_name_hit_guesses_with_gate_name(self):
+        # T-001-2
+        g = self.guess("the homelab backup failed again last night", "g2")
+        self.assertIn("homelab", g)
+        self.assertIn('gate="name"', g)
+
+    def test_T001_3_cwd_close_to_top_suppresses(self):
+        # T-001-3: cwd project at least half the top score, no name hit -> None
+        self.assertIsNone(self.gate([["work-germany", 10.0], ["personal-site", 6.0]], "personal-site", [], 0.0))
+        self.assertEqual(self.gate([["work-germany", 10.0], ["personal-site", 4.9]], "personal-site", [], 0.0),
+                         "score")
+
+    def test_T001_4_block_has_gate_and_no_percentage(self):
+        # T-001-4
+        self.brain("autorecall", "--guess-min", "0")
+        for i, prompt in enumerate(["the homelab backup failed again last night",
+                                    "prepare the munich client invoice pdf for this month"]):
+            g = self.guess(prompt, "g4-%d" % i)
+            self.assertTrue(g, prompt)
+            self.assertNotIn("%", g)
+            self.assertRegex(g, r'gate="(name|score)"')
+            self.assertNotIn("confidence", g)
+
+    def test_T001_5_guess_min_is_written_and_reported(self):
+        # T-001-5
+        out = self.brain("autorecall", "--guess-min", "3")
+        self.assertIn("guess floor: 3", out)
+        cfg = json.loads((self.tmp / "state" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["guess_min"], 3.0)
+        data = json.loads(self.brain("autorecall", "--json"))
+        self.assertEqual(data["guess_min"], 3.0)
+        self.assertEqual(data["schema"], 1)
+        for key in ("autorecall", "keyword_floor", "cosine_floor", "guess", "layers"):
+            self.assertIn(key, data)
+
+    def test_T001_6_name_rule_wins_below_the_floor(self):
+        # T-001-6
+        self.brain("autorecall", "--guess-min", "100000")
+        self.assertIn('gate="name"', self.guess("the homelab backup failed again last night", "g6"))
+        self.assertEqual(self.gate([["homelab", 1.0], ["general", 0.9]], "general", ["homelab"], 1e9), "name")
+
+    def test_T001_7_recall_block_is_unchanged(self):
+        # T-001-7 (golden): the humona-recall block equals the snapshot taken before PRD-001
+        got = {}
+        for i, prompt in enumerate(GUESS_PROMPTS):
+            m = re.search(r"<humona-recall>.*?</humona-recall>", self.hint(prompt, "g7-%d" % i), re.S)
+            got[prompt] = m.group(0).replace(str(self.tmp), "<tmp>") if m else ""
+        whose = {p: json.loads(self.brain("whose", p, "--json"))["projects"] for p in GUESS_PROMPTS}
+        if os.environ.get("HUMONA_WRITE_GOLDEN") == "1":
+            GOLDEN_001.parent.mkdir(parents=True, exist_ok=True)
+            GOLDEN_001.write_text(json.dumps({"recall": got, "whose": whose}, indent=1, ensure_ascii=False) + "\n",
+                                  encoding="utf-8")
+        self.assertEqual(got, json.loads(GOLDEN_001.read_text(encoding="utf-8"))["recall"])
+
+    def test_T001_8_whose_json_is_unchanged(self):
+        # T-001-8 (golden): same fixture, `whose --json` projects incl. confidence equal the snapshot
+        want = json.loads(GOLDEN_001.read_text(encoding="utf-8"))["whose"]
+        for prompt in GUESS_PROMPTS:
+            got = json.loads(self.brain("whose", prompt, "--json"))["projects"]
+            self.assertEqual(got, want[prompt], prompt)
+            for row in got:
+                self.assertIn("confidence", row)
+
+    def test_T001_9_hint_imports_nothing_new(self):
+        # T-001-9: the engine's import set equals the snapshot taken before PRD-001, and a real
+        # `humona hint` run loads only standard-library modules (-X importtime, per module)
+        src = ENGINE.read_text(encoding="utf-8")
+        mods = sorted(set(re.findall(r"^\s*(?:import|from)\s+([A-Za-z_]\w*)", src, re.M)))
+        want = (REPO / "tests" / "golden" / "001" / "engine-imports.txt").read_text(encoding="utf-8").split()
+        self.assertEqual(mods, want)
+        r = subprocess.run([sys.executable, "-X", "importtime", str(ENGINE), "hint"],
+                           input=json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="g9",
+                                                 prompt="the homelab backup failed again last night")),
+                           capture_output=True, text=True, env=self.env, cwd=str(self.tmp), timeout=60)
+        loaded = {l.split("|")[-1].strip().lstrip(" ").split(".")[0] for l in r.stderr.splitlines()
+                  if l.startswith("import time:") and "|" in l}
+        loaded.discard("")
+        if hasattr(sys, "stdlib_module_names"):
+            self.assertEqual(sorted(m for m in loaded if m not in sys.stdlib_module_names
+                                    and m not in ("humona",)), [])
+
+    def test_T001_10_single_project_passes_on_the_floor(self):
+        # T-001-10
+        self.assertEqual(self.gate([["homelab", 5.0]], "general", [], 5.0), "score")
+        self.assertIsNone(self.gate([["homelab", 4.9]], "general", [], 5.0))
+        self.assertEqual(self.gate([["homelab", 0.1]], "general", ["homelab"], 5.0), "name")
+
+    def test_T001_11_boundary_is_inclusive(self):
+        # T-001-11
+        self.assertEqual(self.gate([["a", 4.0], ["b", 2.0]], "general", [], 4.0), "score")
+        self.assertIsNone(self.gate([["a", 4.0], ["b", 2.01]], "general", [], 4.0))
+
+    def test_T001_12_absent_cwd_project_does_not_suppress(self):
+        # T-001-12
+        self.assertEqual(self.gate([["a", 4.0], ["b", 1.0]], "elsewhere", [], 0.0), "score")
+        self.assertIsNone(self.gate([], "general", [], 0.0))
+        self.assertIsNone(self.gate([["general", 9.0]], "general", ["general"], 0.0))   # top is cwd
+
+    def test_T001_13_invalid_guess_min_is_refused(self):
+        # T-001-13
+        self.brain("autorecall", "--guess-min", "2")
+        for bad in ("-1", "abc", "nan"):
+            out = self.brain("autorecall", "--guess-min", bad, expect_ok=False)
+            self.assertIn("guess-min", out)
+            cfg = json.loads((self.tmp / "state" / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["guess_min"], 2.0)
+        r = subprocess.run([sys.executable, str(ENGINE), "autorecall", "--guess-min", "-1"],
+                           capture_output=True, text=True, env=self.env, cwd=str(self.tmp), timeout=60)
+        self.assertEqual(r.returncode, 1)
+
+    def test_T001_14_guess_off_silences_every_guess(self):
+        # T-001-14
+        prompt = "the homelab backup failed again last night"
+        before = self.hint(prompt, "g14a")
+        self.assertIn("humona-project-guess", before)
+        self.brain("autorecall", "--guess", "off")
+        self.assertEqual(json.loads(self.brain("autorecall", "--json"))["guess"], "off")
+        after = self.hint(prompt, "g14b")
+        self.assertNotIn("humona-project-guess", after)
+        recall = lambda t: re.search(r"<humona-recall>.*?</humona-recall>", t, re.S).group(0)
+        self.assertEqual(recall(before), recall(after))
+        self.brain("autorecall", "--guess", "on")
+        self.assertIn("humona-project-guess", self.hint(prompt, "g14c"))
 
     def test_an_interrupted_session_records_where_it_stopped(self):
         self.brain("task", "add", "Migrate the database", "-p", "general")
@@ -655,6 +846,232 @@ class TestBoardAndRouting(BrainCase):
         self.hook("consolidate", session_id="cut0ff00")
         episode = "".join(p.read_text(encoding="utf-8") for p in (self.mem / "1-ShortTerm").glob("*cut0ff0*.md"))
         self.assertIn("Interrupted while: [1] Migrate the database", episode)
+
+
+GOLDEN_002 = REPO / "tests" / "golden" / "002"
+
+
+class TestRecallRelevanceAndLog(BrainCase):
+    """PRD-002: a lone rare word must be in the title, other projects need one word more, and every
+    injection is logged (without prompt text) so the thresholds can be tuned from data."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.tmp / "state"
+        self.log = self.state / "recall-log.jsonl"
+
+    def note(self, title, body, proj=None):
+        args = ["remember", "-t", "semantic", "--new"] + (["-p", proj] if proj else ["--global"])
+        self.brain(*(args + [title, body]))
+        if proj:
+            self.brain("task", "add", "placeholder", "-p", proj)
+
+    def hint(self, prompt, sid, cwd=None):
+        ev = dict(hook_event_name="UserPromptSubmit", session_id=sid, prompt=prompt)
+        if cwd:
+            ev["cwd"] = str(cwd)
+        out = self.hook("hint", **ev).strip()
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    def log_lines(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    def seed_unrelated(self):
+        # the shape of the observed misses: titles that do not match, one rare word in the body only
+        self.note("Jar copy warm tone", "The jar text stays warm; dosyaları are named by date.", "flower-app")
+        self.note("Gmail rejections to Notion", "Rejections move from Gmail; the klasörü is archived.", "job-search")
+        self.note("Astro build settings", "Astro builds static pages; yedekleme runs in CI.", "site")
+        self.note("Never rewrite the note header", "The header stays; each değişiklik goes below it.")
+
+    UNRELATED = ["masaüstündeki klasörü temizle lütfen", "bu dosyaları yeni yere koy hemen",
+                 "yedekleme ayarını kontrol et sonra", "son değişiklik neydi söyle bana"]
+
+    def test_T002_1_lone_rare_word_must_be_in_the_title(self):
+        # T-002-1
+        self.note("Kitchen inventory", "The pantry list mentions quinoa twice.")
+        self.note("Spare parts", "Filler text for the count.")
+        self.assertNotIn("kitchen-inventory", self.hint("where did quinoa end up today", "t1a"))
+        self.note("Amaranth supplier", "The supplier ships monthly.")   # same shape, word in the title
+        self.assertIn("amaranth-supplier", self.hint("where did amaranth end up today", "t1b"))
+
+    def test_T002_2_other_project_needs_one_more_word(self):
+        # T-002-2: cwd is general, the note belongs to another project
+        self.note("Pipeline", "The nightly loader fetches parcels and sorts couriers for invoices.", "logistics")
+        self.assertNotIn("pipeline.md", self.hint("nightly loader problem again", "t2a"))
+        self.assertIn("pipeline.md", self.hint("nightly loader fetches nothing again", "t2b"))
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.assertIn("fermentation.md", self.hint("sourdough starter smells odd", "t2c"))
+
+    def test_T002_3_log_line_has_exactly_the_fields(self):
+        # T-002-3
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.assertIn("fermentation.md", self.hint("sourdough starter smells odd", "t3abcdefgh"))
+        line = self.log_lines()[-1]
+        self.assertEqual(sorted(line), sorted(["ts", "kind", "sid", "cwd_project", "note", "score", "shared",
+                                               "prompt_len"]))
+        self.assertEqual(line["kind"], "injected")
+        self.assertEqual(line["sid"], "t3abcdef")
+        self.assertEqual(line["cwd_project"], "general")
+        self.assertEqual(line["note"], "3-LongTerm/Semantic/fermentation.md")
+        self.assertIsInstance(line["score"], float)
+        self.assertEqual(line["score"], round(line["score"], 2))
+        self.assertIsInstance(line["shared"], int)
+        self.assertEqual(line["prompt_len"], len("sourdough starter smells odd"))
+        self.assertRegex(line["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
+
+    def test_T002_4_prompt_text_is_never_stored(self):
+        # T-002-4 (security)
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        marker = "zq" + "xmarker" + "4417"
+        self.assertIn("fermentation.md", self.hint("sourdough starter smells odd %s" % marker, "t4"))
+        for top in (self.state, self.tmp / "vault"):
+            for p in top.rglob("*"):
+                if p.is_file():
+                    self.assertNotIn(marker, p.read_text(encoding="utf-8", errors="ignore"), p)
+
+    def test_T002_5_recall_after_injection_counts_as_opened(self):
+        # T-002-5 (integration)
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.hint("sourdough starter smells odd", "t5")
+        self.brain("recall", "3-LongTerm/Semantic/fermentation.md")
+        self.assertEqual([l["kind"] for l in self.log_lines()], ["injected", "opened"])
+        self.assertEqual(self.log_lines()[-1]["sid"], "manual")
+        data = json.loads(self.brain("recall-stats", "--json"))
+        self.assertEqual((data["injected"], data["opened"]), (1, 1))
+
+    def write_log(self, rows):
+        self.state.mkdir(parents=True, exist_ok=True)
+        self.log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    def stamp(self, hours_ago):
+        import datetime
+        return (datetime.datetime.now() - datetime.timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+
+    def fixture_log(self):
+        row = lambda h, kind, proj, note: dict(ts=self.stamp(h), kind=kind, sid="manual" if kind == "opened" else "s1",
+                                               cwd_project=proj, note=note)
+        return [row(2, "injected", "general", "a.md"), row(1, "opened", "general", "a.md"),
+                row(5, "injected", "site", "b.md"), row(6, "injected", "site", "c.md"),
+                row(4, "opened", "site", "b.md"), row(24 * 40, "injected", "site", "old.md")]
+
+    def test_T002_6_recall_stats_matches_snapshot(self):
+        # T-002-6 (golden)
+        self.write_log(self.fixture_log())
+        data = self.brain("recall-stats", "--json").strip()
+        text = self.brain("recall-stats").strip()
+        if os.environ.get("HUMONA_WRITE_GOLDEN") == "1":
+            GOLDEN_002.mkdir(parents=True, exist_ok=True)
+            (GOLDEN_002 / "recall-stats.json").write_text(data + "\n", encoding="utf-8")
+            (GOLDEN_002 / "recall-stats.txt").write_text(text + "\n", encoding="utf-8")
+        self.assertEqual(json.loads(data), json.loads((GOLDEN_002 / "recall-stats.json").read_text(encoding="utf-8")))
+        self.assertEqual(text, (GOLDEN_002 / "recall-stats.txt").read_text(encoding="utf-8").strip())
+
+    def test_T002_7_unrelated_prompts_get_no_pointer(self):
+        # T-002-7 (golden): the four observed shapes, from general
+        self.seed_unrelated()
+        for i, prompt in enumerate(self.UNRELATED):
+            out = self.hint(prompt, "t7-%d" % i)
+            for stem in ("jar-copy-warm-tone", "gmail-rejections-to-notion", "astro-build-settings",
+                         "never-rewrite-the-note-header"):
+                self.assertNotIn(stem, out, prompt)
+
+    def test_T002_8_hint_latency_budget(self):
+        # T-002-8 (perf): opt-in, because it needs a real-size vault and a recorded baseline
+        base = REPO / "tests" / "perf" / "hint-baseline.json"
+        if os.environ.get("HUMONA_PERF") != "1" or not base.exists():
+            self.skipTest("set HUMONA_PERF=1 and record tests/perf/hint-baseline.json (PRD-002 section 11)")
+        want = json.loads(base.read_text(encoding="utf-8"))
+        vault = Path(want["vault"]).expanduser()
+        env = dict(self.env, HUMONA_VAULT=str(vault))
+        times = []
+        import time
+        for i in range(52):
+            ev = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="perf%04d" % i,
+                                 prompt=want["prompts"][i % len(want["prompts"])]))
+            t = time.perf_counter()
+            subprocess.run([sys.executable, str(ENGINE), "hint"], input=ev, capture_output=True, text=True, env=env)
+            times.append(time.perf_counter() - t)
+        times = sorted(times[2:])
+        self.assertLessEqual(times[int(0.95 * (len(times) - 1))], want["p95"] * 1.05)
+
+    def test_T002_9_read_only_state_changes_nothing(self):
+        # T-002-9
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("chmod does not make a directory read-only here")
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.brain("autorecall", "on")              # the state directory and its config exist first
+        want = self.hint("sourdough starter smells odd", "t9a")
+        os.remove(self.state / ("injected-%s.json" % "t9a"))
+        os.remove(self.log)
+        os.chmod(self.state, 0o500)
+        try:
+            r = subprocess.run([sys.executable, str(ENGINE), "hint"], capture_output=True, text=True, env=self.env,
+                               cwd=str(self.tmp), timeout=60,
+                               input=json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="t9a",
+                                                     prompt="sourdough starter smells odd")))
+        finally:
+            os.chmod(self.state, 0o700)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"], want)
+        self.assertEqual(r.stderr, "")
+
+    def test_T002_10_recall_element_contract(self):
+        # T-002-10 (conformance): element names and attributes equal the 3.0.1 contract
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        out = self.hint("sourdough starter smells odd", "t10")
+        tags = set(re.findall(r"<(/?)(humona-[\w-]+)([^>]*)>", out))
+        self.assertEqual(tags, {("", "humona-recall", ""), ("/", "humona-recall", "")})
+
+    def test_T002_11_log_is_bounded(self):
+        # T-002-11
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        pad = json.dumps(dict(ts=self.stamp(1), kind="injected", sid="pad", cwd_project="general",
+                              note="x" * 400, score=1.0, shared=2, prompt_len=1))
+        self.write_log([])
+        self.log.write_text((pad + "\n") * 3000, encoding="utf-8")      # about 1.3 MB
+        self.assertGreater(self.log.stat().st_size, 1 << 20)
+        self.hint("sourdough starter smells odd", "t11a")
+        lines = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2000)
+        self.assertIn("fermentation", lines[-1])
+        self.log.write_text((pad + "\n") * 10, encoding="utf-8")
+        self.hint("sourdough starter smells odd", "t11b")
+        self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 11)
+
+    def test_T002_12_log_lives_in_state_not_vault(self):
+        # T-002-12 (security)
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.hint("sourdough starter smells odd", "t12")
+        self.assertTrue(self.log.exists())
+        self.assertEqual(self.log.resolve().parent, self.state.resolve())
+        self.assertEqual(list((self.tmp / "vault").rglob("recall-log*")), [])
+
+    def test_T002_13_recall_without_injection_writes_nothing(self):
+        # T-002-13
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.brain("recall", "3-LongTerm/Semantic/fermentation.md")
+        self.assertEqual(self.log_lines(), [])
+
+    def test_T002_14_old_injection_does_not_count(self):
+        # T-002-14
+        self.note("Fermentation", "Sourdough starter needs feeding every morning before baking.")
+        self.write_log([dict(ts=self.stamp(25), kind="injected", sid="s1", cwd_project="general",
+                             note="3-LongTerm/Semantic/fermentation.md", score=1.0, shared=2, prompt_len=10)])
+        self.brain("recall", "3-LongTerm/Semantic/fermentation.md")
+        self.assertEqual([l["kind"] for l in self.log_lines()], ["injected"])
+
+    def test_T002_15_empty_and_corrupt_logs(self):
+        # T-002-15
+        data = json.loads(self.brain("recall-stats", "--json"))
+        self.assertEqual((data["injected"], data["opened"], data["rate"]), (0, 0, 0.0))
+        self.write_log(self.fixture_log()[:2])
+        with open(self.log, "a", encoding="utf-8") as fh:
+            fh.write("{not json\n")
+        out = self.brain("recall-stats")
+        self.assertIn("injected 1 · opened 1", out)
+        self.assertIn("skipped 1", out)
 
 
 class TestMemoryTool(BrainCase):

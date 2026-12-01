@@ -2,7 +2,7 @@
 
 # Engine map — `engine/humona.py`
 
-3977 lines, 21 sections, standard library only. Everything before the first section (3 statements) is imports, paths and constants.
+4135 lines, 22 sections, standard library only. Everything before the first section (3 statements) is imports, paths and constants.
 
 | lines | section | what it holds |
 |---|---|---|
@@ -13,20 +13,21 @@
 | 1032–1059 | **working memory** | `working_path`, `cmd_working` |
 | 1060–1228 | **task list (the harness checklist: JSON, verified-or-not-done)** | `tasks_path`, `load_tasks`, `save_tasks`, `open_tasks`, `all_projects`, `last_activity`, `cmd_task`, `board_rows` … |
 | 1229–1300 | **long-term memory** | `cjk_grams`, `stem`, `toks`, `shared_dirs`, `iter_docs` |
-| 1301–1875 | **semantic layer (optional, machine-local; falls back to keyword on any failure)** | `semantic_enabled`, `spawn_daemon`, `daemon_port`, `embed_remote`, `semantic_scores`, `note_gist`, `doc_index`, `search_docs` … |
-| 1876–2010 | **deliberate forgetting (the only command that deletes knowledge)** | `forget_resolve`, `cache_drop`, `inbound_stems`, `forget_targets`, `cmd_forget` |
-| 2011–2249 | **wiki layer (link graph, catalog, lint)** | `link_target`, `link_graph`, `cmd_links`, `dir_indexes`, `cmd_index`, `cmd_lint` |
-| 2250–2328 | **projects** | `cmd_card`, `walk_files`, `cmd_map` |
-| 2329–2415 | **code exploration (token savers: structure before full reads)** | `sym_re`, `outline_file`, `cmd_outline`, `cmd_refs` |
-| 2416–2482 | **knowledge corpora (a queryable corpus built from documents)** | `chunks`, `cmd_ingest`, `cmd_semantic` |
-| 2483–2673 | **Anthropic memory tool (memory_20250818)** | `MTError`, `human_size`, `mt_path`, `mt_name`, `numbered`, `mt_view`, `mt_write`, `memory_tool` … |
-| 2674–2701 | **per-session injection ledger (context is a budget, not a hose)** | `ledger_path`, `ledger`, `ledger_add` |
-| 2702–2801 | **auto-recall (UserPromptSubmit)** | `cmd_hint`, `cmd_autorecall` |
-| 2802–2986 | **session-start context** | `plugin_first_run`, `cmd_context`, `cmd_report`, `cmd_stats` |
-| 2987–3156 | **multi-machine sync (git)** | `git`, `has_remote`, `SyncLock`, `repair_repo`, `fresh`, `set_status`, `safe_pull`, `sync_pull` … |
-| 3157–3265 | **code search (the vault's ranking, pointed at a repository)** | `code_files`, `cmd_code` |
-| 3266–3357 | **MCP (stdio, launched on demand)** | `mcp_call`, `cmd_mcp` |
-| 3358–3977 | **health / maintenance** | `header_fix`, `bad_headers`, `cmd_doctor`, `cmd_update`, `code_git`, `remote_version`, `upstream_tag`, `verify_tag` … |
+| 1301–1876 | **semantic layer (optional, machine-local; falls back to keyword on any failure)** | `semantic_enabled`, `spawn_daemon`, `daemon_port`, `embed_remote`, `semantic_scores`, `note_gist`, `doc_index`, `search_docs` … |
+| 1877–2011 | **deliberate forgetting (the only command that deletes knowledge)** | `forget_resolve`, `cache_drop`, `inbound_stems`, `forget_targets`, `cmd_forget` |
+| 2012–2250 | **wiki layer (link graph, catalog, lint)** | `link_target`, `link_graph`, `cmd_links`, `dir_indexes`, `cmd_index`, `cmd_lint` |
+| 2251–2329 | **projects** | `cmd_card`, `walk_files`, `cmd_map` |
+| 2330–2416 | **code exploration (token savers: structure before full reads)** | `sym_re`, `outline_file`, `cmd_outline`, `cmd_refs` |
+| 2417–2483 | **knowledge corpora (a queryable corpus built from documents)** | `chunks`, `cmd_ingest`, `cmd_semantic` |
+| 2484–2706 | **Anthropic memory tool (memory_20250818)** | `MTError`, `human_size`, `mt_path`, `mt_name`, `numbered`, `mt_view`, `mt_write`, `memory_tool` … |
+| 2707–2734 | **per-session injection ledger (context is a budget, not a hose)** | `ledger_path`, `ledger`, `ledger_add` |
+| 2735–2837 | **auto-recall (UserPromptSubmit)** | `cmd_hint` |
+| 2838–2953 | **recall log (PRD-002): what was injected, and was it opened afterwards** | `recall_log`, `read_recall_log`, `log_opened`, `cmd_recall_stats`, `cmd_autorecall` |
+| 2954–3138 | **session-start context** | `plugin_first_run`, `cmd_context`, `cmd_report`, `cmd_stats` |
+| 3139–3308 | **multi-machine sync (git)** | `git`, `has_remote`, `SyncLock`, `repair_repo`, `fresh`, `set_status`, `safe_pull`, `sync_pull` … |
+| 3309–3417 | **code search (the vault's ranking, pointed at a repository)** | `code_files`, `cmd_code` |
+| 3418–3509 | **MCP (stdio, launched on demand)** | `mcp_call`, `cmd_mcp` |
+| 3510–4135 | **health / maintenance** | `header_fix`, `bad_headers`, `cmd_doctor`, `cmd_update`, `code_git`, `remote_version`, `upstream_tag`, `verify_tag` … |
 
 Rules that shape this file, from `CLAUDE.md`: standard library only; a hook may never block a session, so `urllib` and `difflib` are imported lazily and git runs in its own process group with a timeout; every model-chosen path goes through `inside()` (or `readable()` when the shared vault may answer), and `/memories` paths through `mt_path()`.
 

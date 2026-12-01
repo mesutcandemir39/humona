@@ -32,7 +32,8 @@ class Repo(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="docs-lint-")
         self.root = Path(self.tmp) / "repo"
         shutil.copytree(FIXTURE, self.root)
-        for rel in REAL:
+        for rel in REAL:   # empty folders are not tracked by git, so a fresh clone may lack them
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, self.root / rel)
 
     def tearDown(self):

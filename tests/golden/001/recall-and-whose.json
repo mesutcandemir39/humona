@@ -1,0 +1,122 @@
+{
+ "recall": {
+  "sort the photos in the family folder into years and rename them": "<humona-recall>\n- Folder layout for invoices: Invoices live in a folder per year; the layout keeps the client name first.  `3-LongTerm/Semantic/folder-layout-for-invoices.md`\n</humona-recall>",
+  "clean up the desktop and delete the old screenshots": "",
+  "make the svg logo component smaller in the header layout": "<humona-recall>\n- Blog stack: The personal blog is Hugo with a custom theme and an svg logo in the header.  `3-LongTerm/Semantic/blog-stack.md`\n- Folder layout for invoices: Invoices live in a folder per year; the layout keeps the client name first.  `3-LongTerm/Semantic/folder-layout-for-invoices.md`\n</humona-recall>",
+  "how should the folder layout look and where do the projects go": "<humona-recall>\n- Folder layout for invoices: Invoices live in a folder per year; the layout keeps the client name first.  `3-LongTerm/Semantic/folder-layout-for-invoices.md`\n</humona-recall>",
+  "prepare the munich client invoice pdf for this month": "<humona-recall>\n- Client billing: The Munich client is invoiced monthly with Finanzamt-compliant PDFs. Invoice numbers follow the year.  `3-LongTerm/Semantic/client-billing.md`\n</humona-recall>",
+  "the hugo theme on my blog needs a darker header": "<humona-recall>\n- Blog stack: The personal blog is Hugo with a custom theme and an svg logo in the header.  `3-LongTerm/Semantic/blog-stack.md`\n</humona-recall>",
+  "homelab raspberry backup script fails at night": "<humona-recall>\n- Backup script: The raspberry backup script runs at night and copies photos to the NAS.  `3-LongTerm/Semantic/backup-script.md`\n</humona-recall>"
+ },
+ "whose": {
+  "sort the photos in the family folder into years and rename them": [
+   {
+    "project": "work-germany",
+    "score": 5.62,
+    "confidence": 0.55
+   },
+   {
+    "project": "homelab",
+    "score": 2.74,
+    "confidence": 0.27
+   },
+   {
+    "project": "personal-site",
+    "score": 1.94,
+    "confidence": 0.19
+   }
+  ],
+  "clean up the desktop and delete the old screenshots": [
+   {
+    "project": "homelab",
+    "score": 1.12,
+    "confidence": 0.44
+   },
+   {
+    "project": "personal-site",
+    "score": 1.06,
+    "confidence": 0.42
+   },
+   {
+    "project": "work-germany",
+    "score": 0.35,
+    "confidence": 0.14
+   }
+  ],
+  "make the svg logo component smaller in the header layout": [
+   {
+    "project": "personal-site",
+    "score": 5.64,
+    "confidence": 0.58
+   },
+   {
+    "project": "work-germany",
+    "score": 3.95,
+    "confidence": 0.4
+   },
+   {
+    "project": "homelab",
+    "score": 0.19,
+    "confidence": 0.02
+   }
+  ],
+  "how should the folder layout look and where do the projects go": [
+   {
+    "project": "work-germany",
+    "score": 6.33,
+    "confidence": 0.71
+   },
+   {
+    "project": "homelab",
+    "score": 1.31,
+    "confidence": 0.15
+   },
+   {
+    "project": "personal-site",
+    "score": 1.24,
+    "confidence": 0.14
+   }
+  ],
+  "prepare the munich client invoice pdf for this month": [
+   {
+    "project": "work-germany",
+    "score": 9.91,
+    "confidence": 0.96
+   },
+   {
+    "project": "homelab",
+    "score": 0.19,
+    "confidence": 0.02
+   },
+   {
+    "project": "personal-site",
+    "score": 0.18,
+    "confidence": 0.02
+   }
+  ],
+  "the hugo theme on my blog needs a darker header": [
+   {
+    "project": "personal-site",
+    "score": 7.65,
+    "confidence": 0.93
+   },
+   {
+    "project": "work-germany",
+    "score": 0.35,
+    "confidence": 0.04
+   },
+   {
+    "project": "homelab",
+    "score": 0.19,
+    "confidence": 0.02
+   }
+  ],
+  "homelab raspberry backup script fails at night": [
+   {
+    "project": "homelab",
+    "score": 21.34,
+    "confidence": 1.0
+   }
+  ]
+ }
+}

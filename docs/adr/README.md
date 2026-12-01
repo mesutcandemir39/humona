@@ -63,3 +63,5 @@ proposed overlapping numbers. New ADRs take the next free number from this table
 | [0055](0055-message-catalog-format-and-locales.md) | Message catalog format and locales | accepted | 080 |
 | [0056](0056-distribution-channels-and-order.md) | Distribution channels and their order | proposed | 091 |
 | [0057](0057-update-and-rollback-model.md) | Update and rollback model | proposed | 091 |
+| [0058](0058-project-guess-gate.md) | Project-guess gate: name hit, or absolute floor plus 2x margin | proposed | 001 |
+| [0059](0059-recall-log-without-prompt-text.md) | Recall log: machine-local, bounded, no prompt text or hash | proposed | 002 |

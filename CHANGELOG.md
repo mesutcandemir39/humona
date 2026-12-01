@@ -6,8 +6,20 @@
 - `tools/docs_lint.py`: stdlib docs-lint for the 4.0 PRDs, ADRs, audits, roadmap gates, test layout,
   release checklist and secret-shaped strings (PRD-000). Tests in `tests/unit/test_docs_lint.py`.
 - The eight test directories of PRD-000 section 9.4 under `tests/`.
+- `humona autorecall --guess-min N`, `--guess on|off` and `--json` (PRD-001).
+- `humona recall-stats [--days N] [--json]`: how many auto-recall pointers were opened within 24 hours,
+  from a machine-local `state/recall-log.jsonl` that holds no prompt text (PRD-002).
 
 ### Changed
+- The project-guess block of `humona hint` fires only on a project name in the prompt, or on an
+  absolute score floor (`guess_min`, default 60) with a 2x margin over the next project, and never when
+  the cwd project scores at least half the top. It carries `gate="name"` or `gate="score"` instead of
+  `confidence="NN%"` (PRD-001, ADR 0058). `humona whose` is unchanged.
+- Auto-recall: a single rare shared word qualifies a note only when it is in the note's file name or
+  title, and a note of another project needs one more shared word than a global or cwd note (PRD-002).
+
+### Fixed
+- `humona hint` no longer fails when the state directory is read-only.
 - Public CI runs on four platforms (adds the Intel macOS runner), runs the docs-lint tests, and runs
   docs-lint on Linux.
 

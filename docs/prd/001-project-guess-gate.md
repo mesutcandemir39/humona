@@ -1,14 +1,14 @@
 ---
 id: "001"
 title: "Project guess gate"
-status: approved
+status: in-progress
 version: "3.1"
 phase: "3.1"
 owner: Mesut
 created: 2026-11-27
 updated: 2026-12-01
 depends_on: []
-adrs: []
+adrs: ["0058"]
 ---
 
 # PRD-001: Project guess gate
@@ -255,7 +255,10 @@ owned by PRD-020 and is not claimed here.
 ## 16. Open questions
 - Q1: Default value of `guess_min`. Options: a fixed number taken from the score distribution on the
   real vault (proposed: the value that rejects all four observed prompts and keeps the name-hit case),
-  or a relative value. Decided by: Mesut, after the measurement in Q3.
+  or a relative value. Decided by: Mesut, after the measurement in Q3. Measured 2026-12-01 on the real
+  vault (about 500 notes) with synthetic prompts of the observed shapes: name-free prompts that clear the
+  2x margin scored at most 49.5; prompts about a project scored 108 to 131. Proposed default: 60
+  (`GUESS_MIN`), shipped as the default until Mesut confirms it.
 - Q2: Full disable of guesses. Options: (a) accept the name rule as always on, (b) add `guess off`
   under `autorecall`. Decided by: Mesut. **Decided 2026-11-30 (Mesut): (b) add `guess off` under `autorecall`.**
 - Q3: How the four observed prompts are reproduced without storing the real prompts. Options: (a)
@@ -268,6 +271,8 @@ owned by PRD-020 and is not claimed here.
 ## 17. Changelog of this PRD
 | Date | Version of this PRD | Change | By |
 |---|---|---|---|
+| 2026-12-01 | 1.2 | The T-001-7 snapshot passed against the pre-PRD-001 recall output, then was re-taken after PRD-002, which changes recall pointers by design (two fixture prompts lose one pointer each); `whose` output is unchanged | Claude Opus 5.5 (build) |
+| 2026-12-01 | 1.1 | In progress: gate built (`project_scores`, `guess_gate`, `autorecall --guess-min/--guess/--json`), T-001-1 to T-001-14 green on macOS arm64; golden snapshots in `tests/golden/001/` taken before the change; ADR 0058 proposed; Q1 measured, default 60 proposed. T-001-9 compares the engine's static import set with the snapshot and checks that a real hint run loads only standard-library modules, because `-X importtime` lists differ between Python versions and platforms. Hint p50 warm on a 500-note copy: 0.195 s before and after | Claude Opus 5.5 (build) |
 | 2026-12-01 | 1.0 | Approved by Mesut. Questions in section 16 that wait for a measurement, spike or phase start stay open and are decided when that point comes | Mesut (approval) |
 | 2026-11-30 | 0.2 | Open questions decided by Mesut in review (section 16) | Claude Opus 5.5 (review) |
 | 2026-11-27 | 0.1 | First draft from plan item 1 | Claude (drafted for Mesut) |

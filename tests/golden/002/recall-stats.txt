@@ -1,0 +1,3 @@
+recall-stats (last 30 days): injected 3 · opened 2 · rate 67%
+  site         injected 2 · opened 1
+  general      injected 1 · opened 1

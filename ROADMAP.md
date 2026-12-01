@@ -35,12 +35,12 @@ before P0 starts. Confirmed by Mesut 2026-11-27.
 
 ### 3.1 Python fixes
 
-Phase status: planned.
+Phase status: in-progress.
 
 | ID | Title | Status | Audit file |
 |---|---|---|---|
-| 001 | Project-guess gate | approved | |
-| 002 | Recall relevance and recall log | approved | |
+| 001 | Project-guess gate | in-progress | |
+| 002 | Recall relevance and recall log | in-progress | |
 | 003 | `humona mv` and dead paths | approved | |
 | 004 | Similar-note warning | approved | |
 | 005 | Multi-project episodes | approved | |

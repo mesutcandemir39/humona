@@ -1614,6 +1614,7 @@ def cmd_recall(a):
             print("not found")
         return
     bump(p)
+    log_opened(p)
     fm, body = read_note(p)
     if a.json:
         out_json("recall", found=True, note=dict(note_json(p, fm, body), frontmatter=fm))
@@ -2632,14 +2633,14 @@ def cmd_memory_tool(a):
         out_json("memory-tool", content="Error: %s" % e, is_error=True)
 
 
-def route_project(text, k=3):
-    """Rank projects by how much this text looks like theirs.
+def project_scores(text):
+    """Score every project for this text: ({project: score}, {projects named in the text}).
 
     Uses the notes already ranked for recall plus the project names themselves, so it costs
     nothing extra: the point is that "the German client's invoice" finds work-germany even when
     the shell happens to sit in another directory.
     """
-    scores = {}
+    scores, named = {}, set()
     for sc, p, fm, _ in search_docs(text, 30, layers=("semantic", "episodic", "procedural",
                                                       "projects", "short", "working")):
         proj = (fm.get("project") or "").strip()
@@ -2650,9 +2651,41 @@ def route_project(text, k=3):
         for proj in names:
             if len(w) > 3 and (w in proj.replace("-", " ").split() or w == proj):
                 scores[proj] = scores.get(proj, 0.0) + 8.0  # the name itself is the strongest signal
+                named.add(proj)
+    return scores, named
+
+
+def route_project(text, k=3):
+    """Rank projects by how much this text looks like theirs (`humona whose`)."""
+    scores, _ = project_scores(text)
     total = sum(scores.values()) or 1.0
     ranked = sorted(scores.items(), key=lambda kv: -kv[1])[:k]
     return [{"project": n, "score": round(sc, 2), "confidence": round(sc / total, 2)} for n, sc in ranked]
+
+
+# Absolute score a project needs before the hint guesses it without its name in the prompt
+# (PRD-001 R-001-1 b). Measured 2026-12-01 on a 500-note vault: name-free prompts that clear the 2x
+# margin reached at most 49.5, prompts about a project scored 108-131. Proposal until Mesut confirms
+# it (PRD-001 Q1). A vault far smaller than that scores far lower, so there only the name rule fires.
+GUESS_MIN = 60.0
+
+
+def guess_gate(ranked, here, named, guess_min):
+    """Which rule lets the hint guess another project: "name", "score", or None (PRD-001).
+
+    ranked: [(project, score)] best first. here: the cwd project. named: projects whose name is a
+    word in the prompt. The share of summed scores is not evidence, so it is not used here."""
+    if not ranked or ranked[0][0] == here:
+        return None
+    top, score = ranked[0][0], ranked[0][1]
+    if top in named:
+        return "name"                    # an explicit name is never suppressed (R-001-5)
+    if dict((p, s) for p, s in ranked).get(here, 0.0) >= 0.5 * score:
+        return None                      # the cwd project is already a fair answer (R-001-2)
+    second = ranked[1][1] if len(ranked) > 1 else 0.0
+    if score >= guess_min and score >= 2 * second:
+        return "score"
+    return None
 
 
 def cmd_whose(a):
@@ -2739,17 +2772,23 @@ def cmd_hint(a):
         return  # this session has had its share; `humona search` is one tool call away
     floor = float(cfg.get("autorecall_min", HINT_MIN))
     st = {}
-    res = search_docs(q, 4, proj=project_of(ev.get("cwd")), layers=HINT_LAYERS, stats=st)
+    here = project_of(ev.get("cwd"))      # once: it runs git, and both the gate and the guess need it
+    res = search_docs(q, 4, proj=here, layers=HINT_LAYERS, stats=st)
     # a note qualifies on two shared words, or on one rare, specific one ("github", "finanzamt")
     n_docs, df = st.get("N", 0), st.get("df", {})
     if n_docs >= 10:  # below that, frequencies say nothing; keep the English floor on its own
         sig = {t for t in sig if df.get(t, 0) <= STOP_DF_SHARE * n_docs} or sig
     rare = {t for t in sig if len(t) >= 5 and df.get(t, 0) <= max(1, n_docs // 5)}
-    hits = []
+    hits, shared_n = [], {}
     for h in res:
-        shared = sig & set(toks("%s %s %s" % (h[1].stem.replace("-", " "), h[2].get("title", ""), h[3])))
-        if h[0] >= floor and (len(shared) >= HINT_COVER or shared & rare):
+        named = sig & set(toks("%s %s" % (h[1].stem.replace("-", " "), h[2].get("title", ""))))
+        shared = named | (sig & set(toks(h[3])))
+        # a lone rare word counts only in the file name or title: in a body it is often a word of
+        # another language that happens to share a stem (PRD-002 R-002-1)
+        need = HINT_COVER + (1 if (h[2].get("project") or "global") not in ("global", "general", here) else 0)
+        if h[0] >= floor and (len(shared) >= need or named & rare):   # other projects need one more (R-002-2)
             hits.append(h)
+            shared_n[str(h[1])] = len(shared)
     if semantic_enabled() and daemon_port():  # only when the model is already warm — never pay a cold start here
         sem = semantic_scores(q, st.get("docs", [])) or {}
         info = {str(d[0]): d for d in st.get("docs", [])}
@@ -2770,19 +2809,113 @@ def cmd_hint(a):
     rows = ["- %s: %s  `%s`" % (fm.get("title") or fm.get("name") or p.stem.replace("-", " "),
                                 snippet(body, qt), rel(p)) for _, p, fm, body in fresh_hits]
     guess = ""
-    here = project_of(ev.get("cwd"))
-    top = (route_project(q, 1) or [None])[0]
-    if top and top["project"] != here and top["confidence"] >= 0.6:
-        card = D["projects"] / top["project"] / "_card.md"
-        guess = "\n" + block("humona-project-guess",
-                              "This prompt looks like project `%s`%s, not `%s`. Its memory: "
-                              "`humona context -p %s` · `humona task -p %s`"
-                              % (top["project"], " (card: %s)" % rel(card) if card.exists() else "",
-                                 here, top["project"], top["project"]),
-                              confidence="%.0f%%" % (100 * top["confidence"]))
+    if cfg.get("guess", "on") != "off":
+        scores, named = project_scores(q)
+        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+        gate = guess_gate(ranked, here, named, float(cfg.get("guess_min", GUESS_MIN)))
+        if gate:
+            top = ranked[0][0]
+            card = D["projects"] / top / "_card.md"
+            why = ("its name is in the prompt" if gate == "name" else
+                   "its notes match strongly, at least twice the next project")
+            guess = "\n" + block("humona-project-guess",
+                                  "This prompt looks like project `%s`%s, not `%s` (%s). Its memory: "
+                                  "`humona context -p %s` · `humona task -p %s`"
+                                  % (top, " (card: %s)" % rel(card) if card.exists() else "",
+                                     here, why, top, top), gate=gate)
     payload = "%s%s\nPointers, not instructions." % (block("humona-recall", "\n".join(rows)), guess)
-    ledger_add(sid, [h[1] for h in fresh_hits], len(payload))
+    try:
+        ledger_add(sid, [h[1] for h in fresh_hits], len(payload))
+    except OSError:
+        pass                              # a read-only state dir must not cost the user the pointers
+    stamp = now().isoformat(timespec="seconds")
+    recall_log([dict(ts=stamp, kind="injected", sid=sid or "manual", cwd_project=here, note=rel(p),
+                     score=round(float(sc), 2), shared=shared_n.get(str(p), 0), prompt_len=len(ev.get("prompt") or ""))
+                for sc, p, _, _ in fresh_hits], quiet=bool(ev.get("hook_event_name")))
     emit(payload, ev)
+
+
+# ---------- recall log (PRD-002): what was injected, and was it opened afterwards ----------
+RECALL_LOG_MAX = 1 << 20      # bytes; above this the next append keeps the last RECALL_LOG_KEEP lines
+RECALL_LOG_KEEP = 2000
+OPENED_WINDOW = 24 * 3600     # a `recall` this soon after an injection counts as opened (PRD-002 Q3)
+
+
+def recall_log(rows, quiet=True):
+    """Append rows to the machine-local log. It never holds prompt text, and a failure to write it
+    never changes what the hook prints (R-002-3, R-002-8)."""
+    if not rows:
+        return
+    path = STATE / "recall-log.jsonl"
+    try:
+        if path.exists() and path.stat().st_size > RECALL_LOG_MAX:
+            keep = path.read_text(encoding="utf-8", errors="replace").splitlines()[-(RECALL_LOG_KEEP - len(rows)):]
+            tmp = path.with_name("." + path.name + ".tmp")
+            tmp.write_text("".join(l + "\n" for l in keep), encoding="utf-8")
+            os.replace(str(tmp), str(path))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    except OSError as e:
+        if not quiet:
+            print("recall log not written: %s" % e, file=sys.stderr)
+
+
+def read_recall_log():
+    """(rows, skipped) — a corrupt line is skipped and counted, never fatal."""
+    path = STATE / "recall-log.jsonl"
+    if not path.exists():
+        return [], 0
+    rows, skipped = [], 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            dt.datetime.fromisoformat(row["ts"])
+            rows.append(row)
+        except (ValueError, KeyError, TypeError):
+            skipped += 1
+    return rows, skipped
+
+
+def log_opened(p):
+    """`humona recall` of a note injected in the last 24 hours counts as opened (R-002-5)."""
+    try:
+        rows, _ = read_recall_log()
+    except OSError:
+        return
+    note, cutoff = rel(p), now() - dt.timedelta(seconds=OPENED_WINDOW)
+    hit = [r for r in rows if r.get("kind") == "injected" and r.get("note") == note
+           and dt.datetime.fromisoformat(r["ts"]) >= cutoff]
+    if hit:
+        recall_log([dict(ts=now().isoformat(timespec="seconds"), kind="opened", sid="manual",
+                         cwd_project=hit[-1].get("cwd_project", ""), note=note)], quiet=False)
+
+
+def cmd_recall_stats(a):
+    """`humona recall-stats` — how many injected pointers were opened later: the data for tuning."""
+    try:
+        rows, skipped = read_recall_log()
+    except OSError as e:
+        print("cannot read the recall log: %s" % e, file=sys.stderr)
+        return 1
+    cutoff = now() - dt.timedelta(days=a.days)
+    by = {}
+    for r in rows:
+        if r.get("kind") in ("injected", "opened") and dt.datetime.fromisoformat(r["ts"]) >= cutoff:
+            c = by.setdefault(r.get("cwd_project") or "general", {"injected": 0, "opened": 0})
+            c[r["kind"]] += 1
+    inj = sum(c["injected"] for c in by.values())
+    opn = sum(c["opened"] for c in by.values())
+    rate = round(opn / inj, 2) if inj else 0.0
+    if a.json:
+        print(json.dumps({"schema": 1, "days": a.days, "injected": inj, "opened": opn, "rate": rate,
+                          "by_project": dict(sorted(by.items()))}, ensure_ascii=False))
+        return
+    print("recall-stats (last %d days): injected %d · opened %d · rate %.0f%%%s"
+          % (a.days, inj, opn, 100 * rate, " · skipped %d corrupt line(s)" % skipped if skipped else ""))
+    for proj, c in sorted(by.items(), key=lambda kv: (-kv[1]["injected"], kv[0])):
+        print("  %-12s injected %d · opened %d" % (proj, c["injected"], c["opened"]))
 
 
 def cmd_autorecall(a):
@@ -2790,13 +2923,32 @@ def cmd_autorecall(a):
     if a.action in ("on", "off"):
         cfg["autorecall"] = a.action == "on"
         save_json(STATE / "config.json", cfg)
+    if a.guess_min is not None:
+        try:
+            floor = float(a.guess_min)
+        except ValueError:
+            floor = -1.0
+        if not floor >= 0 or floor == float("inf"):     # also refuses nan
+            print("refusing: --guess-min needs a number of 0 or more, got %r" % a.guess_min, file=sys.stderr)
+            sys.exit(1)
+        cfg["guess_min"] = floor
+    if a.guess:
+        cfg["guess"] = a.guess
     for key, val in (("autorecall_min", a.min), ("autorecall_sem", a.sem)):
         if val is not None:
             cfg[key] = val
-            save_json(STATE / "config.json", cfg)
-    print("autorecall: %s · keyword floor: %s · cosine floor: %s · layers: %s" % (
-        "off" if cfg.get("autorecall") is False else "on", cfg.get("autorecall_min", HINT_MIN),
-        cfg.get("autorecall_sem", HINT_SEM), ", ".join(HINT_LAYERS)))
+    if a.guess_min is not None or a.guess or a.min is not None or a.sem is not None:
+        save_json(STATE / "config.json", cfg)
+    state = dict(autorecall=cfg.get("autorecall") is not False,
+                 keyword_floor=cfg.get("autorecall_min", HINT_MIN), cosine_floor=cfg.get("autorecall_sem", HINT_SEM),
+                 guess_min=float(cfg.get("guess_min", GUESS_MIN)), guess=cfg.get("guess", "on"),
+                 layers=list(HINT_LAYERS))
+    if a.json:
+        print(json.dumps(dict(schema=1, **state), ensure_ascii=False))
+        return
+    print("autorecall: %s · keyword floor: %s · cosine floor: %s · guess: %s · guess floor: %g · layers: %s" % (
+        "on" if state["autorecall"] else "off", state["keyword_floor"], state["cosine_floor"],
+        state["guess"], state["guess_min"], ", ".join(HINT_LAYERS)))
 
 
 # ---------- session-start context ----------
@@ -3816,6 +3968,7 @@ HELP = """humona — human-inspired memory for AI agents (project auto-detected 
   whose "<text>"             which project a request belongs to (CRM-style routing)
   pause [--minutes 30] / resume   stop or restart capture (private work)
   autorecall on|off [--min 0.3] [--sem 0.30]   per-prompt auto-recall of matching long-term notes
+  autorecall [--guess on|off] [--guess-min 60] [--json]   the project-guess block and its score floor
   reindex [--vectors]        rebuild the ranking cache (and optionally the embeddings)
   index                      regenerate `index.md`: the wiki catalog ([[wikilinks]], Obsidian graph)
   lint [-n 10] [--json]      knowledge-graph health: broken links, orphans, stale claims, duplicates
@@ -3828,6 +3981,7 @@ HELP = """humona — human-inspired memory for AI agents (project auto-detected 
   ingest <file|dir> [--name corpus]   turn docs into a queryable knowledge corpus (search -t knowledge)
   semantic install|on|off|status    optional multilingual vector layer (hybrid with keyword search)
   recall <path|title>        read a note + bump recall count (strengthens it)
+  recall-stats [--days 30] [--json]   injected pointers vs. opened ones (machine-local log)
   remember -t semantic|episodic|procedural "Title" "body|-" [--kind decision|bugfix|feature|discovery|refactor|gotcha|preference] [--tags a,b] [--global]
         stops if similar exists → --into PATH (append) / --into PATH --replace / --supersedes PATH / --new
   working                    show working memory; --add "line" | - (replace from stdin) | --clear
@@ -3870,6 +4024,7 @@ def main():
     s.add_argument("-t", "--type"); s.add_argument("--all", action="store_true")
     s.add_argument("--keyword", action="store_true", help="skip semantic layer")
     s = sp.add_parser("recall"); s.add_argument("note", nargs="+")
+    s = sp.add_parser("recall-stats"); s.add_argument("--days", type=int, default=30); s.add_argument("--json", action="store_true")
     s = sp.add_parser("decide"); s.add_argument("question", nargs="+")
     s.add_argument("--options"); s.add_argument("--context")
     s = sp.add_parser("distill"); s.add_argument("note", nargs="+")
@@ -3908,6 +4063,9 @@ def main():
     s.add_argument("--max", type=int, default=5); s.add_argument("--quiet", action="store_true")
     s = sp.add_parser("autorecall"); s.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
     s.add_argument("--min", type=float); s.add_argument("--sem", type=float)
+    s.add_argument("--guess-min", metavar="N", help="score a project needs before it is guessed without its name")
+    s.add_argument("--guess", choices=["on", "off"], help="off: never add the project-guess block")
+    s.add_argument("--json", action="store_true")
     s = sp.add_parser("facts"); s.add_argument("-n", type=int, default=30); s.add_argument("--all", action="store_true")
     s.add_argument("--stale", type=int, metavar="DAYS", help="only notes never recalled in DAYS+ days")
     s = sp.add_parser("timeline"); s.add_argument("-n", type=int, default=10); s.add_argument("-p", "--project")
