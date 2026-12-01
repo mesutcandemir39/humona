@@ -324,14 +324,18 @@ class TestExport(unittest.TestCase):
 
     def test_T000_13_public_ci_four_platforms(self):
         # T-000-13 (integration)
-        workflows = sorted((self.out / ".github/workflows").glob("*.yml"))
+        # In the private tree the template sits in setup/ and the export places it; in the public copy
+        # (where this suite also runs) the workflow is already in .github/workflows/.
+        private = (ROOT / "setup/workflow-test.yml").exists()
+        workflows = sorted(((self.out if private else ROOT) / ".github/workflows").glob("*.yml"))
         self.assertTrue(workflows)
         text = "\n".join(w.read_text(encoding="utf-8") for w in workflows)
         self.assertRegex(text, r"\bubuntu-[\w.]+")                         # Linux x64
         self.assertRegex(text, r"\bwindows-[\w.]+")                        # Windows x64
         self.assertRegex(text, r"\bmacos-(?:latest|1[4-9]|2\d)\b(?!-intel)")  # macOS arm64
         self.assertRegex(text, r"\bmacos-(?:13\b|[\w.]+-intel\b)")         # macOS x64 (Intel)
-        self.assertFalse((ROOT / ".github/workflows").exists(), "the private tree must not carry CI")
+        if private:
+            self.assertFalse((ROOT / ".github/workflows").exists(), "the private tree must not carry CI")
         lint_public = [f for f in docs_lint.lint(self.out) if f["rule"] == "R-000-9"]
         self.assertEqual(lint_public, [])
 
