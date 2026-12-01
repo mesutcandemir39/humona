@@ -143,6 +143,8 @@ chain) are reserved numbers (PRD-000 Q14) and are not written yet; 0013 pins too
 * [`adr/0057-update-and-rollback-model.md`](adr/0057-update-and-rollback-model.md): Update and rollback model (proposed).
 * [`adr/0058-project-guess-gate.md`](adr/0058-project-guess-gate.md): Project-guess gate: name hit, or absolute floor plus 2x margin (proposed).
 * [`adr/0059-recall-log-without-prompt-text.md`](adr/0059-recall-log-without-prompt-text.md): Recall log: machine-local, bounded, no prompt text or hash (proposed).
+* [`adr/0060-mv-limited-to-home.md`](adr/0060-mv-limited-to-home.md): `humona mv` moves only under HOME and edits only vault notes (proposed).
+* [`adr/0061-similar-note-gate-without-bm25.md`](adr/0061-similar-note-gate-without-bm25.md): Similar-note gate: title overlap, equal title or warm cosine, never BM25 (proposed).
 
 ### Specifications
 

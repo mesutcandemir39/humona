@@ -1,14 +1,14 @@
 ---
 id: "003"
 title: "humona mv and dead paths"
-status: approved
+status: in-progress
 version: "3.1"
 phase: "3.1"
 owner: Mesut
 created: 2026-11-27
 updated: 2026-12-01
 depends_on: []
-adrs: []
+adrs: ["0060"]
 ---
 
 # PRD-003: humona mv and dead paths
@@ -250,10 +250,12 @@ Coverage (every requirement and the tests that prove it):
 - Q3: Should lint also check code-fenced paths as references? Proposed: yes (T-003-13). Decided by: Mesut. **Decided 2026-11-30 (Mesut): the proposed option (accepted in bulk with the other recommendations).**
 - Q4: How many dead paths does the real vault have today? The count is produced by the first `lint` run
   after the change and recorded in the audit file. Decided by: the audit (not a design choice).
+  First count, 2026-12-01: 55 dead references in non-archived notes (43 of them in short-term episodes).
 
 ## 17. Changelog of this PRD
 | Date | Version of this PRD | Change | By |
 |---|---|---|---|
+| 2026-12-01 | 1.1 | In progress: dead-path section in `lint` (and `--json` key `dead_paths`), `humona mv`, `humona refs-to`; `write_note` takes the header text to merge into, so paths inside nested header blocks are rewritten too. T-003-1 to T-003-14 green on macOS arm64. Precision choices from the first real-vault run (883 findings, mostly noise): absolute paths count only under /Users, /home and /Volumes (not /tmp, /etc or API routes); archived notes are skipped as in the rest of lint; `…` marks a truncated placeholder; a path cut at a space is alive when a name in its folder starts with it (Unicode-normalised). Outside-the-vault references are searched in the workspace's `.md` and `.txt` files. `refs-to` 0.8-0.9 s on the real vault and workspace after a substring prefilter. ADR 0060 proposed | Claude Opus 5.5 (build) |
 | 2026-12-01 | 1.0 | Approved by Mesut. Questions in section 16 that wait for a measurement, spike or phase start stay open and are decided when that point comes | Mesut (approval) |
 | 2026-11-30 | 0.2 | Open questions decided by Mesut in review (section 16) | Claude Opus 5.5 (review) |
 | 2026-11-27 | 0.1 | First draft from plan item 3 | Claude (drafted for Mesut) |

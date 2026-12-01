@@ -41,8 +41,8 @@ Phase status: in-progress.
 |---|---|---|---|
 | 001 | Project-guess gate | in-progress | |
 | 002 | Recall relevance and recall log | in-progress | |
-| 003 | `humona mv` and dead paths | approved | |
-| 004 | Similar-note warning | approved | |
+| 003 | `humona mv` and dead paths | in-progress | |
+| 004 | Similar-note warning | in-progress | |
 | 005 | Multi-project episodes | approved | |
 
 ### P0 Spec and golden tests

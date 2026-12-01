@@ -9,6 +9,10 @@
 - `humona autorecall --guess-min N`, `--guess on|off` and `--json` (PRD-001).
 - `humona recall-stats [--days N] [--json]`: how many auto-recall pointers were opened within 24 hours,
   from a machine-local `state/recall-log.jsonl` that holds no prompt text (PRD-002).
+- `humona mv OLD NEW [--dry-run] [--json]`: moves a file or folder under HOME and rewrites every vault
+  note that mentions it, in the form it was written (absolute, `~/`, `$HOME/`); `humona refs-to PATH`
+  lists those references; `humona lint` reports dead path references (PRD-003).
+- `humona remember` prints up to three `near:` lines after `ADDED →` (PRD-004).
 
 ### Changed
 - The project-guess block of `humona hint` fires only on a project name in the prompt, or on an
@@ -17,6 +21,9 @@
   `confidence="NN%"` (PRD-001, ADR 0058). `humona whose` is unchanged.
 - Auto-recall: a single rare shared word qualifies a note only when it is in the note's file name or
   title, and a note of another project needs one more shared word than a global or cwd note (PRD-002).
+- `humona remember` blocks a note only on title overlap (half of the new title's words), an equal
+  title, or a warm semantic match (`remember_sem_block`, default 0.85); a BM25 score no longer blocks,
+  so unrelated notes in a large vault stop blocking each other (PRD-004, ADR 0061).
 
 ### Fixed
 - `humona hint` no longer fails when the state directory is read-only.

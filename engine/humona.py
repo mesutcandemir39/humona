@@ -365,17 +365,20 @@ def merge_header(old, fm):
     return "\n".join(out)
 
 
-def write_note(p, fm, body):
+def write_note(p, fm, body, old=None):
+    """`old`: the header text to merge into instead of the one on disk (`humona mv` rewrites paths
+    inside header lines it does not parse, such as nested blocks)."""
     guard_schema()
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    old = ""
-    try:
-        t = p.read_text(encoding="utf-8")
-        end = t.find("\n---", 4) if t.startswith("---\n") else -1
-        old = t[4:end] if end != -1 else ""
-    except OSError:
-        pass
+    if old is None:
+        old = ""
+        try:
+            t = p.read_text(encoding="utf-8")
+            end = t.find("\n---", 4) if t.startswith("---\n") else -1
+            old = t[4:end] if end != -1 else ""
+        except OSError:
+            pass
     head = merge_header(old, fm) if old else "\n".join("%s: %s" % (k, yaml_value(v)) for k, v in fm.items())
     tmp = p.with_name(".%s.tmp" % p.name)
     tmp.write_text("---\n%s\n---\n%s\n" % (head, body.rstrip()), encoding="utf-8")
@@ -1316,8 +1319,8 @@ def daemon_port():
         return None
 
 
-def embed_remote(texts, wait=10):
-    """Embed via the warm daemon (spawning it if needed). Returns None if unavailable."""
+def embed_remote(texts, wait=10, spawn=True):
+    """Embed via the warm daemon (spawning it if needed, unless `spawn` is False). None if unavailable."""
     deadline, spawned = time.time() + wait, False
     while True:
         port = daemon_port()
@@ -1337,6 +1340,8 @@ def embed_remote(texts, wait=10):
                     (STATE / "embed.port").unlink()  # stale: daemon died
                 except OSError:
                     pass
+        if not spawn:
+            return None                       # warm or nothing: this caller must not pay a cold start
         if not spawned:
             spawn_daemon()
             spawned = True
@@ -1345,13 +1350,13 @@ def embed_remote(texts, wait=10):
         time.sleep(0.3)
 
 
-def semantic_scores(q, docs):
+def semantic_scores(q, docs, spawn=True):
     """Cosine of query vs each doc; incrementally embeds new/changed docs. None on failure."""
     idx = load_json(STATE / "vectors.json", {})
     stale = [d for d in docs if idx.get(str(d[0]), [0])[0] != d[0].stat().st_mtime]
     texts = [q] + [("%s %s\n%s" % (d[0].stem.replace("-", " "), d[1].get("title", ""),
                                    d[2] if d[2] is not None else read_note(d[0])[1]))[:1200] for d in stale]
-    vecs = embed_remote(texts)
+    vecs = embed_remote(texts, spawn=spawn)
     if not vecs or len(vecs) != len(texts):
         return None
     for d, v in zip(stale, vecs[1:]):
@@ -1646,11 +1651,17 @@ def cmd_remember(a):
         write_note(p, fm, body)
         print("UPDATED →", rel(p))
         return
+    near = []
     if not a.new and not a.supersedes:  # --supersedes already states the relationship
         # mem0-style: look for similar memory first → ADD / UPDATE / NOOP decision
         tt = set(toks(a.title))
-        sims = [h for h in search_docs(a.title + " " + body_in[:200], 3, kind)
-                if h[0] > 3.0 or len(tt & set(toks(h[1].stem.replace("-", " ") + " " + h[2].get("title", "")))) >= max(1, len(tt) // 2)]
+        query = a.title + " " + body_in[:200]
+        cands = search_docs(query, 3, kind)
+        cos = {}
+        if cands and semantic_enabled() and daemon_port():   # warm daemon only, never a cold start (R-004-5)
+            cos = semantic_scores(query, [(h[1], h[2], h[3]) for h in cands], spawn=False) or {}
+        floor = float(load_json(STATE / "config.json", {}).get("remember_sem_block", REMEMBER_SEM_BLOCK))
+        sims, near = similar_gate(a.title, cands, cos, floor)
         if sims and a.decide:
             ans = decide("A memory system is about to store a new note. Does it add new knowledge (add), "
                          "refine the existing note (update), or duplicate it (skip)?", ["add", "update", "skip"],
@@ -1683,6 +1694,30 @@ def cmd_remember(a):
     if old:
         print("SUPERSEDED →", rel(old))
     print("ADDED →", rel(p))
+    for s, q, _, _ in near:
+        print("near: %s  (%.1f)" % (rel(q), s))
+
+
+# Cosine at which a warm semantic match blocks a new note (PRD-004 R-004-6). Proposal until measured on
+# real duplicate and non-duplicate pairs (PRD-004 Q2).
+REMEMBER_SEM_BLOCK = 0.85
+
+
+def similar_gate(title, cands, cos, sem_floor):
+    """(blocking, near) among search candidates for a new note's title (PRD-004).
+
+    Blocks on title overlap (at least half of the new title's tokens), on an equal title, or on a
+    warm semantic cosine — never on a BM25 score, which grows with the size of the vault (R-004-7)."""
+    tt = {t for t in toks(title) if t not in STOP}
+    norm = " ".join(toks(title))
+    block, near = [], []
+    for h in cands:
+        ct = set(toks(h[1].stem.replace("-", " ") + " " + h[2].get("title", "")))
+        same = bool(norm) and norm == " ".join(toks(h[2].get("title") or h[1].stem.replace("-", " ")))
+        overlap = bool(tt) and 2 * len(tt & ct) >= len(tt)
+        warm = cos.get(str(h[1]), 0.0) >= sem_floor
+        (block if same or overlap or warm else near).append(h)
+    return block, near[:3]
 
 
 FACT_LAYERS = ("semantic", "procedural", "episodic")
@@ -2167,6 +2202,269 @@ def cmd_index(a):
             print("      →", f)
 
 
+# ---------- path references: dead paths, `humona mv`, `humona refs-to` (PRD-003) ----------
+# A reference is a path written as absolute, `~/` or `$HOME/`. Absolute paths count only under the
+# roots below: an API route (/v1/messages), a server's /etc/nginx or a temp file in /tmp is not a
+# file of this machine that a note should keep pointing at.
+ABS_ROOTS = ("/Users/", "/home/", "/Volumes/")
+PATH_RE = re.compile(r"(?<![\w/.:~$-])((?:~|\$HOME)/[^\s`'\"()\[\]]+|/[^\s`'\"()\[\]]+)")
+PATH_END = r"(?=$|[^\w/.-]|\.(?![\w/-]))"   # a path ends here: `a.md.` ends a sentence, `a.md.bak` does not
+OUTSIDE_SKIP = {".git", "node_modules", "target", "dist", "build", "__pycache__", ".venv", "venv"}
+
+
+def home_dir():
+    return Path(os.path.expanduser("~"))
+
+
+def path_forms(p):
+    """Every way a note may write this absolute path: [(form, text)]. `~/` and `$HOME/` only under home."""
+    p = Path(os.path.abspath(str(p)))
+    forms = [("abs", p.as_posix())] + ([("abs", str(p))] if str(p) != p.as_posix() else [])
+    try:
+        under = p.relative_to(home_dir()).as_posix()
+        forms += [("~/", "~/" + under), ("$HOME/", "$HOME/" + under)]
+    except ValueError:
+        pass
+    return forms
+
+
+def path_refs(text):
+    """Candidate path references in text: [(line, written, absolute Path)], placeholders skipped."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        for m in PATH_RE.finditer(line):
+            cand = re.sub(r":\d+(?::\d+)?$", "", m.group(1).rstrip(".,;:!?"))   # `a.md:12` names a.md
+            if any(c in cand for c in "<>{}*…") or "..." in cand or "$" in cand.replace("$HOME/", "", 1):
+                continue                                         # a placeholder, not a reference (R-003-2)
+            if cand.startswith("/") and not cand.startswith(ABS_ROOTS):
+                continue
+            full = home_dir() / cand.split("/", 1)[1] if cand.startswith(("~/", "$HOME/")) else Path(cand)
+            out.append((n, cand, full))
+    return out
+
+
+def vault_files():
+    """(notes, links): our vault's notes without following a symlink, and the symlinks found on the way."""
+    notes, links = [], []
+    for dirpath, dirs, files in os.walk(str(MEM), followlinks=False):
+        d = Path(dirpath)
+        for name in list(dirs):
+            if (d / name).is_symlink():
+                links.append(d / name)
+        dirs[:] = sorted(n for n in dirs if not (d / n).is_symlink() and n != "0-Sensory")
+        for name in sorted(files):
+            p = d / name
+            if p.is_symlink():
+                links.append(p)
+            elif name.endswith(".md"):
+                notes.append(p)
+    return notes, links
+
+
+def path_matcher(forms, is_dir):
+    pats = [(form, re.compile(r"(?<![\w/.~$-])" + re.escape(text) + (r"(?=/|$|[^\w/.-]|\.(?![\w/-]))" if is_dir else PATH_END)))
+            for form, text in forms]
+    return pats
+
+
+def scan_refs(old, is_dir):
+    """Where `old` is referenced: vault notes (rewritable), shared-vault notes and outside files (listed)."""
+    forms = path_forms(old)
+    pats = path_matcher(forms, is_dir)
+    hits = {"vault": [], "shared": [], "outside": []}
+
+    def find(text):
+        if not any(t in text for _, t in forms):      # substring prefilter: most files never mention it
+            return
+        for n, line in enumerate(text.splitlines(), 1):
+            for form, rx in pats:
+                c = len(rx.findall(line))
+                if c:
+                    yield n, form, c
+
+    notes, links = vault_files()
+    for p in notes:
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        rows = list(find(text))
+        if rows:
+            hits["vault"].append((p, rows))
+    for root, key in ([(SHARED_MEM, "shared")] if SHARED_MEM and SHARED_MEM.exists() else []):
+        for p in sorted(root.rglob("*.md")):
+            try:
+                for n, form, c in find(p.read_text(encoding="utf-8")):
+                    hits[key].append((p, n, form))
+            except (OSError, UnicodeDecodeError):
+                continue
+    outside = []
+    for ln in links:                     # a symlink in the vault: listed through, never rewritten (R-003-11)
+        target = Path(os.path.realpath(str(ln)))
+        if target.is_dir():
+            outside += [q for q in sorted(target.rglob("*.md"))]
+        elif target.suffix == ".md":
+            outside.append(target)
+    ws = VAULT.parent
+    for dirpath, dirs, files in os.walk(str(ws), followlinks=False):
+        d = Path(dirpath)
+        dirs[:] = sorted(n for n in dirs if n not in OUTSIDE_SKIP and not n.startswith(".")
+                         and d / n not in (VAULT, SHARED) and not (d / n).is_symlink())
+        outside += [d / f for f in sorted(files) if f.endswith((".md", ".txt")) and not (d / f).is_symlink()]
+    seen = set()
+    for p in outside:
+        rp = os.path.realpath(str(p))
+        if rp in seen:
+            continue
+        seen.add(rp)
+        try:
+            if os.path.getsize(rp) > 1 << 20:
+                continue
+            for n, form, c in find(Path(rp).read_text(encoding="utf-8")):
+                hits["outside"].append((Path(p), n, form))
+        except (OSError, UnicodeDecodeError):
+            continue
+    return hits
+
+
+def rewrite_refs(text, old_forms, new_forms, is_dir):
+    """Replace each written form of old with the same form of new; returns (text, {form: count})."""
+    new_by = {}
+    for form, t in new_forms:
+        new_by.setdefault(form, t)
+    counts = {}
+    for (form, rx), (_, old_text) in zip(path_matcher(old_forms, is_dir), old_forms):
+        if form not in new_by:
+            continue
+        text, c = rx.subn(lambda m: new_by[form], text)
+        if c:
+            counts[form] = counts.get(form, 0) + c
+    return text, counts
+
+
+def mv_refusal(old, new):
+    """Why `humona mv old new` must not run, or None (R-003-3, R-003-11)."""
+    home = home_dir().resolve()
+    if not os.path.lexists(old):
+        return "%s does not exist" % old
+    if os.path.lexists(new):
+        return "%s already exists" % new
+    if os.path.islink(old) or os.path.islink(new):
+        return "symbolic links are not moved"
+    if not Path(os.path.dirname(new)).is_dir():
+        return "the folder %s does not exist" % os.path.dirname(new)
+    for p in (old, new):
+        rp = Path(os.path.realpath(p))
+        if rp != home and home not in rp.parents:
+            return "%s is outside the home directory" % p
+        if SHARED and (rp == SHARED.resolve() or SHARED.resolve() in rp.parents):
+            return "%s is in the shared vault, which is read-only" % p
+    vault = VAULT.resolve()
+    rold = Path(os.path.realpath(old))
+    if rold == vault or rold in vault.parents or rold == MEM.resolve():
+        return "%s is the vault or contains it" % old
+    return None
+
+
+def cmd_mv(a):
+    """`humona mv OLD NEW` — move a file or folder and rewrite every vault note that points at it."""
+    old, new = os.path.abspath(os.path.expanduser(a.old)), os.path.abspath(os.path.expanduser(a.new))
+    why = mv_refusal(old, new)
+    if why:
+        print("refusing: %s — nothing was moved" % why, file=sys.stderr)
+        return 1
+    is_dir = os.path.isdir(old)
+    hits = scan_refs(old, is_dir)
+    old_forms, new_forms = path_forms(old), path_forms(new)
+    changed, failed = [], []
+    if not a.dry_run:
+        shutil.move(old, new)                    # the move first: a failed rewrite can be found again (R-003-9)
+    for p, rows in hits["vault"]:
+        try:
+            t = p.read_text(encoding="utf-8")
+            t2, counts = rewrite_refs(t, old_forms, new_forms, is_dir)
+            if not counts:
+                continue
+            if not a.dry_run:
+                end = t2.find("\n---", 4) if t2.startswith("---\n") else -1
+                head, body = (t2[4:end], t2[end + 4:].lstrip("\n")) if end != -1 else ("", t2)
+                write_note(p, {"updated": today()}, body, old=head)
+            for form, c in counts.items():
+                line = next((n for n, f, _ in rows if f == form), rows[0][0])
+                changed.append({"note": rel(p), "line": line, "form": form, "replacements": c})
+        except OSError as e:
+            failed.append({"note": rel(p), "error": str(e)})
+    outside = [{"path": str(p), "line": n} for p, n, _ in hits["outside"]]
+    shared = [{"path": rel(p), "line": n} for p, n, _ in hits["shared"]]
+    if a.json:
+        print(json.dumps({"schema": 1, "dry_run": bool(a.dry_run), "moved": {"from": old, "to": new},
+                          "changed": changed, "outside": outside, "shared": shared, "failed": failed},
+                         ensure_ascii=False))
+    else:
+        print("%s %s → %s" % ("would move" if a.dry_run else "moved", old, new))
+        for c in changed:
+            print("  %s %s (%d × %s)" % ("would rewrite" if a.dry_run else "rewrote", c["note"], c["replacements"], c["form"]))
+        print("%d note(s)%s, %d replacement(s)" % (len({c["note"] for c in changed}),
+                                                   " would change" if a.dry_run else " changed",
+                                                   sum(c["replacements"] for c in changed)))
+        for title, rows in (("not edited — outside the vault", outside), ("not edited — shared vault", shared)):
+            if rows:
+                print(title + ":")
+                for r in rows:
+                    print("  %s:%d" % (r["path"], r["line"]))
+        for f in failed:
+            print("FAILED to rewrite %s: %s" % (f["note"], f["error"]), file=sys.stderr)
+        if failed:
+            print("still pointing at the old path: %s" % ", ".join(f["note"] for f in failed), file=sys.stderr)
+    return 1 if failed else 0
+
+
+def cmd_refs_to(a):
+    """`humona refs-to PATH` — which notes mention this path (or anything under it)."""
+    target = os.path.abspath(os.path.expanduser(a.path))
+    hits = scan_refs(target, os.path.isdir(target) or a.path.endswith("/"))
+    vault = [{"note": rel(p), "line": n, "form": f} for p, rows in hits["vault"] for n, f, _ in rows]
+    shared = [{"note": rel(p), "line": n, "form": f} for p, n, f in hits["shared"]]
+    outside = [{"path": str(p), "line": n, "form": f} for p, n, f in hits["outside"]]
+    if a.json:
+        print(json.dumps({"schema": 1, "path": target, "vault": vault, "shared": shared, "outside": outside},
+                         ensure_ascii=False))
+        return
+    print("references to %s" % target)
+    for title, rows, key in (("vault", vault, "note"), ("shared vault (read-only)", shared, "note"),
+                             ("outside the vault (never edited)", outside, "path")):
+        print("%s: %d" % (title, len(rows)))
+        for r in rows:
+            print("  %s:%d  %s" % (r[key], r["line"], r["form"]))
+
+
+def exists_with_spaces(full):
+    """`~/Desktop/Örnek Belgeler` is written with a space, so the match stops at `Örnek`: the
+    reference is alive when a name in that folder starts with the cut-off part and a space."""
+    try:
+        want = unicodedata.normalize("NFC", full.name + " ")     # macOS names are stored decomposed
+        return any(unicodedata.normalize("NFC", n).startswith(want) for n in os.listdir(str(full.parent)))
+    except OSError:
+        return False
+
+
+def dead_paths():
+    """Path references in our notes whose target does not exist (R-003-1). Report only; archived
+    notes are history and are skipped, as in the rest of lint."""
+    out = []
+    for p in vault_files()[0]:
+        if p.relative_to(MEM).parts[0] == "Archive":
+            continue
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for n, cand, full in path_refs(text):
+            if not os.path.exists(str(full)) and not exists_with_spaces(full):
+                out.append((rel(p), n, cand))
+    return out
+
+
 def cmd_lint(a):
     """Health of the knowledge graph, not of the installation (that is `humona doctor`).
 
@@ -2220,6 +2518,8 @@ def cmd_lint(a):
               "superseded_but_linked": [{"note": a_, "linked_from": v} for a_, v in superseded_links],
               "empty": empty, "duplicate_titles": [{"title": k, "notes": v} for k, v in dups],
               "unindexed": unindexed}
+    dead = dead_paths()
+    report["dead_paths"] = [{"note": n_, "line": l_, "path": p_} for n_, l_, p_ in dead]
     if a.json:
         out_json("lint", notes=len(notes), **report)
         return
@@ -2239,7 +2539,8 @@ def cmd_lint(a):
             ("superseded but still linked", superseded_links, lambda r: "%s ← %s" % (r[0], ", ".join(r[1]))),
             ("empty notes", empty, lambda r: r),
             ("duplicate titles", dups, lambda r: "%s → %s" % (r[0], ", ".join(r[1]))),
-            ("missing from index.md (run `humona index`)", unindexed, lambda r: r)):
+            ("missing from index.md (run `humona index`)", unindexed, lambda r: r),
+            ("dead paths (the file is gone — `humona mv` keeps notes in step)", dead, lambda r: "%s:%d → %s" % r)):
         print("\n%s: %d" % (label, len(rows)))
         for r in rows[: a.n]:
             print("  " + fmt(r))
@@ -3982,6 +4283,8 @@ HELP = """humona — human-inspired memory for AI agents (project auto-detected 
   semantic install|on|off|status    optional multilingual vector layer (hybrid with keyword search)
   recall <path|title>        read a note + bump recall count (strengthens it)
   recall-stats [--days 30] [--json]   injected pointers vs. opened ones (machine-local log)
+  mv OLD NEW [--dry-run]     move a file or folder and rewrite every note that points at it
+  refs-to PATH [--json]      which notes mention this path (vault, shared vault, outside)
   remember -t semantic|episodic|procedural "Title" "body|-" [--kind decision|bugfix|feature|discovery|refactor|gotcha|preference] [--tags a,b] [--global]
         stops if similar exists → --into PATH (append) / --into PATH --replace / --supersedes PATH / --new
   working                    show working memory; --add "line" | - (replace from stdin) | --clear
@@ -4024,6 +4327,9 @@ def main():
     s.add_argument("-t", "--type"); s.add_argument("--all", action="store_true")
     s.add_argument("--keyword", action="store_true", help="skip semantic layer")
     s = sp.add_parser("recall"); s.add_argument("note", nargs="+")
+    s = sp.add_parser("mv"); s.add_argument("old"); s.add_argument("new")
+    s.add_argument("--dry-run", action="store_true"); s.add_argument("--json", action="store_true")
+    s = sp.add_parser("refs-to"); s.add_argument("path"); s.add_argument("--json", action="store_true")
     s = sp.add_parser("recall-stats"); s.add_argument("--days", type=int, default=30); s.add_argument("--json", action="store_true")
     s = sp.add_parser("decide"); s.add_argument("question", nargs="+")
     s.add_argument("--options"); s.add_argument("--context")

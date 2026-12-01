@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -784,13 +785,15 @@ class TestProjectGuessGate(BrainCase):
         mods = sorted(set(re.findall(r"^\s*(?:import|from)\s+([A-Za-z_]\w*)", src, re.M)))
         want = (REPO / "tests" / "golden" / "001" / "engine-imports.txt").read_text(encoding="utf-8").split()
         self.assertEqual(mods, want)
-        r = subprocess.run([sys.executable, "-X", "importtime", str(ENGINE), "hint"],
-                           input=json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="g9",
-                                                 prompt="the homelab backup failed again last night")),
-                           capture_output=True, text=True, env=self.env, cwd=str(self.tmp), timeout=60)
-        loaded = {l.split("|")[-1].strip().lstrip(" ").split(".")[0] for l in r.stderr.splitlines()
-                  if l.startswith("import time:") and "|" in l}
-        loaded.discard("")
+        def loaded(*args, stdin=""):
+            r = subprocess.run([sys.executable, "-X", "importtime"] + list(args), input=stdin, capture_output=True,
+                               text=True, env=self.env, cwd=str(self.tmp), timeout=60)
+            return {l.split("|")[-1].strip().split(".")[0] for l in r.stderr.splitlines()
+                    if l.startswith("import time:") and "|" in l and "imported package" not in l} - {""}
+        # what the interpreter loads on its own (site, sitecustomize, a venv's .pth hooks) is not the engine's
+        startup = loaded("-c", "pass")
+        loaded = loaded(str(ENGINE), "hint", stdin=json.dumps(dict(
+            hook_event_name="UserPromptSubmit", session_id="g9", prompt="the homelab backup failed again last night"))) - startup
         if hasattr(sys, "stdlib_module_names"):
             self.assertEqual(sorted(m for m in loaded if m not in sys.stdlib_module_names
                                     and m not in ("humona",)), [])
@@ -1072,6 +1075,455 @@ class TestRecallRelevanceAndLog(BrainCase):
         out = self.brain("recall-stats")
         self.assertIn("injected 1 · opened 1", out)
         self.assertIn("skipped 1", out)
+
+
+class FakeEmbedDaemon:
+    """A warm 'semantic daemon' on localhost: the query is [1, 0], every other text gets cosine `cos`."""
+
+    def __init__(self, cos):
+        self.cos = cos
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while not data.endswith(b"\n"):
+                    chunk = conn.recv(1 << 16)
+                    if not chunk:
+                        break
+                    data += chunk
+                n = len(json.loads(data)["texts"])
+                other = [self.cos, (1 - self.cos ** 2) ** 0.5]
+                conn.sendall((json.dumps({"vectors": [[1.0, 0.0]] + [other] * (n - 1)}) + "\n").encode())
+
+    def close(self):
+        self.sock.close()
+
+
+class TestSimilarNoteWarning(BrainCase):
+    """PRD-004: a write is blocked on real title overlap, an equal title, or a warm semantic match —
+    never on a BM25 score, which grows with the vault."""
+
+    def remember(self, title, body, *flags):
+        return self.brain("remember", "-t", "semantic", "--global", *(list(flags) + [title, body]))
+
+    def seed_files(self, n, word="ledger"):
+        d = self.mem / "3-LongTerm" / "Semantic"
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            (d / ("bulk-%04d.md" % i)).write_text(
+                "---\ntitle: Bulk %d\ntype: semantic\nproject: global\ncreated: 2026-12-01\n---\n"
+                "Entry %d about the %s and the %s reconciliation of the %s.\n" % (i, i, word, word, word),
+                encoding="utf-8")
+
+    def test_T004_1_high_score_unrelated_titles_are_written(self):
+        # T-004-1
+        self.remember("Invoice ledger rules", "The ledger reconciliation runs monthly; ledger entries close.")
+        self.remember("Payroll ledger export", "The ledger export feeds the reconciliation of the ledger.")
+        out = self.remember("Quarterly tax filing", "The ledger reconciliation for the ledger in Q3.")
+        self.assertTrue(out.startswith("ADDED →"), out)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("near: ")]), 2, out)
+        self.assertNotIn("SIMILAR EXISTS", out)
+
+    def test_T004_2_equal_title_blocks(self):
+        # T-004-2
+        self.remember("Deploy target", "We deploy to Heroku.")
+        out = self.remember("deploy TARGET!", "Something else entirely about cats.")
+        self.assertIn("SIMILAR EXISTS", out)
+        self.assertEqual(len(list((self.mem / "3-LongTerm" / "Semantic").glob("deploy*.md"))), 1)
+
+    def gate(self, title, cand_title):
+        code = ("import json,sys; sys.path.insert(0, %r); import humona; from pathlib import Path; "
+                "b, n = humona.similar_gate(%r, [(5.0, Path('x/c.md'), {'title': %r}, '')], {}, 0.85); "
+                "print(json.dumps([len(b), len(n)]))" % (str(ENGINE.parent), title, cand_title))
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=self.env,
+                           cwd=str(self.tmp), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_T004_3_title_overlap_boundary(self):
+        # T-004-3
+        self.assertEqual(self.gate("alpha bravo charlie delta", "alpha bravo zulu"), [1, 0])     # 2 of 4
+        self.assertEqual(self.gate("alpha bravo charlie delta", "alpha yankee zulu"), [0, 1])    # 1 of 4
+        self.assertEqual(self.gate("alpha bravo charlie", "alpha bravo zulu"), [1, 0])           # 2 of 3
+        self.assertEqual(self.gate("alpha bravo charlie", "alpha yankee zulu"), [0, 1])          # 1 of 3
+
+    def semantic_on(self):
+        venv = self.tmp / "state" / "venv" / ("Scripts" if os.name == "nt" else "bin")
+        venv.mkdir(parents=True, exist_ok=True)
+        marker = self.tmp / "spawned"
+        py = venv / ("python.exe" if os.name == "nt" else "python")
+        py.write_text("#!/bin/sh\ntouch %s\n" % marker, encoding="utf-8")
+        py.chmod(0o755)
+        cfg_path = self.tmp / "state" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+        cfg["semantic"] = True
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        return marker
+
+    def set_cfg(self, **kv):
+        cfg_path = self.tmp / "state" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg.update(kv)
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def test_T004_4_no_daemon_no_semantic_call(self):
+        # T-004-4: semantic enabled but no daemon running -> nothing is spawned, the write goes ahead
+        if os.name == "nt":
+            self.skipTest("the fake interpreter is a shell script")
+        self.remember("Invoice ledger rules", "The ledger reconciliation runs monthly.")
+        marker = self.semantic_on()
+        (self.tmp / "state" / "embed.port").write_text("1\n", encoding="utf-8")   # a stale port: daemon dead
+        out = self.remember("Quarterly tax filing", "The ledger reconciliation in Q3.")
+        self.assertTrue(out.startswith("ADDED →"), out)
+        import time
+        time.sleep(0.5)
+        self.assertFalse(marker.exists(), "remember started the semantic daemon")
+
+    def test_T004_5_warm_daemon_cosine_blocks(self):
+        # T-004-5 (integration)
+        self.remember("Invoice ledger rules", "The ledger reconciliation runs monthly.")
+        self.semantic_on()
+        self.set_cfg(remember_sem_block=0.85)
+        fake = FakeEmbedDaemon(0.91)
+        try:
+            (self.tmp / "state" / "embed.port").write_text("%d\n" % fake.port, encoding="utf-8")
+            out = self.remember("Quarterly tax filing", "The ledger reconciliation in Q3.")
+            self.assertIn("SIMILAR EXISTS", out)
+            self.assertIn("invoice-ledger-rules.md", out)
+        finally:
+            fake.close()
+        fake = FakeEmbedDaemon(0.80)
+        try:
+            (self.tmp / "state" / "embed.port").write_text("%d\n" % fake.port, encoding="utf-8")
+            (self.tmp / "state" / "vectors.json").unlink()
+            out = self.remember("Quarterly tax filing", "The ledger reconciliation in Q3.")
+            self.assertTrue(out.startswith("ADDED →"), out)
+        finally:
+            fake.close()
+
+    def flag_script(self):
+        out = [self.remember("Deploy target", "We deploy to Heroku."),
+               self.remember("Deploy target", "We deploy to Heroku, still."),
+               self.remember("Deploy target", "Second opinion.", "--new"),
+               self.remember("Deploy target", "Then Fly.", "--into", "3-LongTerm/Semantic/deploy-target.md"),
+               self.remember("Deploy target", "Only Fly.", "--into", "3-LongTerm/Semantic/deploy-target-2.md", "--replace"),
+               self.remember("Deploy target", "Fly since 2026-10.", "--supersedes", "3-LongTerm/Semantic/deploy-target.md")]
+        return [re.sub(r"\d{4}-\d\d-\d\d", "<date>", o) for o in out]
+
+    def test_T004_6_flag_outputs_are_unchanged(self):
+        # T-004-6 (golden): --into, --replace, --supersedes, --new; --decide is covered by TestProvider
+        got = self.flag_script()
+        golden = REPO / "tests" / "golden" / "004" / "remember-flags.json"
+        if os.environ.get("HUMONA_WRITE_GOLDEN") == "1":
+            golden.parent.mkdir(parents=True, exist_ok=True)
+            golden.write_text(json.dumps(got, indent=1) + "\n", encoding="utf-8")
+        self.assertEqual(got, json.loads(golden.read_text(encoding="utf-8")))
+
+    def test_T004_7_decision_does_not_depend_on_vault_size(self):
+        # T-004-7: 2,000 notes vs 50 notes, the same unrelated title
+        self.seed_files(50)
+        small = self.remember("Quarterly tax filing", "The ledger reconciliation of the ledger.")
+        self.assertTrue(small.startswith("ADDED →"), small)
+        os.remove(self.mem / "3-LongTerm" / "Semantic" / "quarterly-tax-filing.md")
+        self.seed_files(2000)
+        big = self.remember("Quarterly tax filing", "The ledger reconciliation of the ledger.")
+        self.assertTrue(big.startswith("ADDED →"), big)
+
+    def test_T004_8_sem_block_is_read_from_config(self):
+        # T-004-8
+        self.remember("Invoice ledger rules", "The ledger reconciliation runs monthly.")
+        self.semantic_on()
+        fake = FakeEmbedDaemon(0.6)
+        try:
+            (self.tmp / "state" / "embed.port").write_text("%d\n" % fake.port, encoding="utf-8")
+            self.assertTrue(self.remember("Quarterly tax filing", "The ledger in Q3.").startswith("ADDED →"))
+            os.remove(self.mem / "3-LongTerm" / "Semantic" / "quarterly-tax-filing.md")
+            self.set_cfg(remember_sem_block=0.5)
+            (self.tmp / "state" / "vectors.json").unlink()
+            self.assertIn("SIMILAR EXISTS", self.remember("Quarterly tax filing", "The ledger in Q3."))
+        finally:
+            fake.close()
+
+    def test_T004_9_stopword_title_is_not_blocked_by_title_rule(self):
+        # T-004-9
+        self.remember("The and for", "First note about the weather in spring.")
+        out = self.remember("What how why", "Second note about the weather in autumn.")
+        self.assertTrue(out.startswith("ADDED →"), out)
+
+    def test_T004_10_existing_path_is_never_overwritten(self):
+        # T-004-10 (security)
+        import hashlib
+        p = self.mem / "3-LongTerm" / "Semantic" / "fresh-topic.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("---\ntitle: Something else\n---\nhand-written\n", encoding="utf-8")
+        before = hashlib.sha256(p.read_bytes()).hexdigest()
+        out = self.remember("Fresh topic", "A new note.", "--new")
+        self.assertIn("fresh-topic-2.md", out)
+        self.assertEqual(before, hashlib.sha256(p.read_bytes()).hexdigest())
+
+    def test_T004_11_at_most_three_near_lines_in_score_order(self):
+        # T-004-11
+        for t in ("Ledger one", "Ledger two", "Ledger three", "Ledger four"):
+            self.remember(t + " notes", "The ledger reconciliation of the ledger.", "--new")
+        out = self.remember("Quarterly tax filing", "The ledger reconciliation of the ledger.")
+        near = [l for l in out.splitlines() if l.startswith("near: ")]
+        self.assertEqual(len(near), 3, out)
+        scores = [float(re.search(r"\(([\d.]+)\)$", l).group(1)) for l in near]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_T004_12_no_candidates_no_extra_lines(self):
+        # T-004-12
+        out = self.remember("Quarterly tax filing", "Nothing else is in this vault.")
+        self.assertEqual(out.strip().splitlines(), [out.strip().splitlines()[0]])
+        self.assertTrue(out.startswith("ADDED →"))
+
+    def test_T004_13_decide_only_on_blocking_candidates(self):
+        # T-004-13: a near-only result never asks the model; no backend is configured, so a call
+        # would print the decide fallback instead of writing
+        self.remember("Invoice ledger rules", "The ledger reconciliation runs monthly.")
+        out = self.remember("Quarterly tax filing", "The ledger reconciliation in Q3.", "--decide")
+        self.assertTrue(out.startswith("ADDED →"), out)
+        self.assertNotIn("DECIDED", out)
+
+
+class TestMvAndDeadPaths(BrainCase):
+    """PRD-003: dead path references in lint, `humona mv` that rewrites the notes, `humona refs-to`.
+    HOME is the throwaway directory, so the real home is never touched."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["HOME"] = self.env["USERPROFILE"] = str(self.tmp)
+        self.docs = self.tmp / "docs"
+        self.docs.mkdir()
+        self.report = self.docs / "report.md"
+        self.report.write_text("# report\n", encoding="utf-8")
+
+    def write(self, rel_path, text):
+        p = self.mem / rel_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def note(self, name, body, header=""):
+        return self.write("3-LongTerm/Semantic/%s.md" % name,
+                          "---\ntitle: %s\ntype: semantic\nproject: global\ncreated: 2026-12-01\n%s---\n%s\n"
+                          % (name, header, body))
+
+    def run_cli(self, *args):
+        r = subprocess.run([sys.executable, str(ENGINE)] + [str(a) for a in args], capture_output=True, text=True,
+                           encoding="utf-8", env=self.env, cwd=str(self.tmp), timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def dead(self):
+        return json.loads(self.brain("lint", "--json"))["dead_paths"]
+
+    def tree_sum(self, *roots):
+        import hashlib
+        h = hashlib.sha256()
+        for root in roots:
+            for p in sorted(Path(root).rglob("*")):
+                if p.is_file():
+                    h.update(str(p).encode() + p.read_bytes())
+        return h.hexdigest()
+
+    def test_T003_1_dead_paths_and_placeholders(self):
+        # T-003-1
+        self.note("paths", "Gone: ~/gone/x.md\nHere: ~/docs/report.md\nTemplate ~/<path>/a.md and ~/{a,b}/c.md\n"
+                  "Other var: $OTHER/x.md and ~/docs/cut… too.")
+        dead = self.dead()
+        self.assertEqual([(d["note"], d["path"]) for d in dead], [("3-LongTerm/Semantic/paths.md", "~/gone/x.md")])
+        self.assertEqual(dead[0]["line"], 7)
+        self.assertIn("dead paths", self.brain("lint"))
+
+    def test_T003_2_mv_rewrites_every_form(self):
+        # T-003-2
+        (self.tmp / "archive").mkdir()
+        p = self.note("report-ref", "Abs %s\nTilde ~/docs/report.md\nVar $HOME/docs/report.md\n" % self.report.as_posix())
+        code, out, err = self.run_cli("mv", self.report, self.tmp / "archive" / "report.md")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.report.exists())
+        self.assertTrue((self.tmp / "archive" / "report.md").exists())
+        text = p.read_text(encoding="utf-8")
+        new = (self.tmp / "archive" / "report.md").as_posix()
+        self.assertIn("Abs %s\n" % new, text)
+        self.assertIn("Tilde ~/archive/report.md\n", text)
+        self.assertIn("Var $HOME/archive/report.md\n", text)
+        self.assertNotIn("docs/report.md", text)
+        self.assertRegex(text, r"\nupdated: \d{4}-\d\d-\d\d\n")
+        self.assertEqual(self.dead(), [])
+        self.assertIn("3-LongTerm/Semantic/report-ref.md", out)
+
+    def test_T003_3_path_boundaries(self):
+        # T-003-3
+        a = self.docs / "a.md"
+        a.write_text("x", encoding="utf-8")
+        p = self.note("bounds", "Backup ~/docs/a.md.bak stays.\nSentence ends at ~/docs/a.md.\nLine ~/docs/a.md:12 too.")
+        code, _, err = self.run_cli("mv", a, self.docs / "b.md")
+        self.assertEqual(code, 0, err)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("~/docs/a.md.bak stays", text)
+        self.assertIn("ends at ~/docs/b.md.\n", text)
+        self.assertIn("Line ~/docs/b.md:12 too", text)
+
+    def test_T003_4_dry_run_changes_nothing(self):
+        # T-003-4
+        self.note("report-ref", "Tilde ~/docs/report.md\n")
+        before = self.tree_sum(self.tmp / "vault", self.docs)
+        code, out, _ = self.run_cli("mv", self.report, self.docs / "moved.md", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("would move", out)
+        self.assertIn("would rewrite 3-LongTerm/Semantic/report-ref.md", out)
+        self.assertEqual(before, self.tree_sum(self.tmp / "vault", self.docs))
+        self.assertTrue(self.report.exists())
+
+    def test_T003_5_outside_and_shared_are_listed_not_edited(self):
+        # T-003-5 (security)
+        other = self.tmp / "other" / "notes.md"
+        other.parent.mkdir()
+        other.write_text("see ~/docs/report.md\n", encoding="utf-8")
+        shared = self.tmp / "shared" / "memory" / "3-LongTerm" / "Semantic" / "team.md"
+        shared.parent.mkdir(parents=True)
+        shared.write_text("---\ntitle: team\n---\nteam file ~/docs/report.md\n", encoding="utf-8")
+        self.env["HUMONA_SHARED"] = str(self.tmp / "shared")
+        sums = (other.read_bytes(), shared.read_bytes())
+        code, out, err = self.run_cli("mv", self.report, self.docs / "moved.md", "--json")
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual([(Path(o["path"]).name, o["line"]) for o in data["outside"]], [("notes.md", 1)])
+        self.assertEqual([(s["path"], s["line"]) for s in data["shared"]], [("shared/3-LongTerm/Semantic/team.md", 4)])
+        self.assertEqual(sums, (other.read_bytes(), shared.read_bytes()))
+
+    def test_T003_6_refusals(self):
+        # T-003-6 (security)
+        p = self.note("report-ref", "Tilde ~/docs/report.md\n")
+        before = self.tree_sum(self.tmp / "vault", self.docs)
+        elsewhere = Path(tempfile.mkdtemp(prefix="humona-out-")).resolve()
+        try:
+            (elsewhere / "f.md").write_text("x", encoding="utf-8")
+            cases = [(self.docs / "exists.md", self.report)]           # NEW exists
+            (self.docs / "exists.md").write_text("x", encoding="utf-8")
+            cases += [(elsewhere / "f.md", self.docs / "f.md"),          # OLD outside HOME
+                      (self.tmp / "vault", self.tmp / "vault2")]          # OLD is the vault
+            try:
+                os.symlink(self.report, self.docs / "link.md")
+                cases.append((self.docs / "link.md", self.docs / "link2.md"))   # OLD is a symlink
+            except (OSError, NotImplementedError):
+                pass
+            before = self.tree_sum(self.tmp / "vault", self.docs)
+            for old, new in cases:
+                code, out, err = self.run_cli("mv", old, new)
+                self.assertEqual(code, 1, (old, new, out))
+                self.assertIn("refusing", err)
+            self.assertEqual(before, self.tree_sum(self.tmp / "vault", self.docs))
+            self.assertTrue((elsewhere / "f.md").exists())
+        finally:
+            shutil.rmtree(str(elsewhere), ignore_errors=True)
+        self.assertIn("~/docs/report.md", p.read_text(encoding="utf-8"))
+
+    def test_T003_7_refs_to(self):
+        # T-003-7
+        self.note("report-ref", "Tilde ~/docs/report.md\nAgain $HOME/docs/report.md\n")
+        (self.tmp / "other").mkdir()
+        (self.tmp / "other" / "notes.md").write_text("see ~/docs/report.md\n", encoding="utf-8")
+        out = self.brain("refs-to", "~/docs/report.md")
+        self.assertIn("3-LongTerm/Semantic/report-ref.md:7  ~/", out)
+        self.assertIn("outside the vault (never edited): 1", out)
+        self.assertIn("shared vault (read-only): 0", out)
+        data = json.loads(self.brain("refs-to", "~/docs/report.md", "--json"))
+        data = json.loads(json.dumps(data).replace(str(self.tmp), "<tmp>").replace(self.tmp.as_posix(), "<tmp>"))
+        golden = REPO / "tests" / "golden" / "003" / "refs-to.json"
+        if os.environ.get("HUMONA_WRITE_GOLDEN") == "1":
+            golden.parent.mkdir(parents=True, exist_ok=True)
+            golden.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        self.assertEqual(data, json.loads(golden.read_text(encoding="utf-8")))
+
+    def test_T003_8_failed_rewrite_is_reported(self):
+        # T-003-8: a note whose folder cannot be written
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("chmod does not make a folder read-only here")
+        self.note("ok-ref", "Tilde ~/docs/report.md\n")
+        locked = self.write("3-LongTerm/Semantic/locked/stuck.md", "---\ntitle: stuck\n---\nTilde ~/docs/report.md\n")
+        os.chmod(locked.parent, 0o500)
+        try:
+            code, out, err = self.run_cli("mv", self.report, self.docs / "moved.md")
+        finally:
+            os.chmod(locked.parent, 0o700)
+        self.assertEqual(code, 1)
+        self.assertIn("3-LongTerm/Semantic/locked/stuck.md", err)
+        self.assertIn("still pointing at the old path", err)
+        self.assertTrue((self.docs / "moved.md").exists())
+        self.assertIn("~/docs/moved.md", (self.mem / "3-LongTerm/Semantic/ok-ref.md").read_text(encoding="utf-8"))
+
+    def test_T003_9_directory_move(self):
+        # T-003-9
+        sub = self.docs / "sub"
+        sub.mkdir()
+        (sub / "child.md").write_text("x", encoding="utf-8")
+        p = self.note("dir-ref", "Child ~/docs/sub/child.md and the folder ~/docs/sub and ~/docs/subway stays\n")
+        code, _, err = self.run_cli("mv", sub, self.docs / "sub2")
+        self.assertEqual(code, 0, err)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("Child ~/docs/sub2/child.md and the folder ~/docs/sub2 and ~/docs/subway stays", text)
+
+    def test_T003_10_symlinked_folder_in_vault_is_not_rewritten(self):
+        # T-003-10 (security)
+        ext = self.tmp / "ext"
+        ext.mkdir()
+        far = ext / "far.md"
+        far.write_text("---\ntitle: far\n---\nfar ~/docs/report.md\n", encoding="utf-8")
+        try:
+            os.symlink(ext, self.mem / "3-LongTerm" / "linked", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this platform does not allow creating symlinks")
+        before = far.read_bytes()
+        code, out, err = self.run_cli("mv", self.report, self.docs / "moved.md", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(far.read_bytes(), before)
+        self.assertIn("far.md", " ".join(o["path"] for o in json.loads(out)["outside"]))
+        self.assertEqual(json.loads(out)["changed"], [])
+
+    def test_T003_11_summary_lines(self):
+        # T-003-11
+        self.note("one", "Tilde ~/docs/report.md\n")
+        self.note("two", "Var $HOME/docs/report.md\n")
+        code, out, _ = self.run_cli("mv", self.report, self.docs / "moved.md")
+        self.assertEqual(code, 0)
+        lines = out.strip().splitlines()
+        self.assertTrue(lines[0].startswith("moved "))
+        self.assertEqual(len([l for l in lines if l.startswith("  rewrote")]), 2)
+        self.assertEqual(lines[-1], "2 note(s) changed, 2 replacement(s)")
+
+    def test_T003_12_missing_target_folder_is_refused(self):
+        # T-003-12
+        code, _, err = self.run_cli("mv", self.report, self.tmp / "nowhere" / "report.md")
+        self.assertEqual(code, 1)
+        self.assertIn("does not exist", err)
+        self.assertTrue(self.report.exists())
+
+    def test_T003_13_fenced_code_is_not_exempt(self):
+        # T-003-13
+        self.note("fenced", "```\ncat ~/gone/inside.md\n```\n")
+        self.assertEqual([d["path"] for d in self.dead()], ["~/gone/inside.md"])
+
+    def test_T003_14_header_references_are_rewritten(self):
+        # T-003-14
+        p = self.note("header-ref", "Body.\n", header="source: ~/docs/report.md\nmeta:\n  file: ~/docs/report.md\n")
+        code, _, err = self.run_cli("mv", self.report, self.docs / "moved.md")
+        self.assertEqual(code, 0, err)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("source: ~/docs/moved.md\n", text)
+        self.assertIn("  file: ~/docs/moved.md\n", text)
+        self.assertNotIn("report.md", text)
 
 
 class TestMemoryTool(BrainCase):

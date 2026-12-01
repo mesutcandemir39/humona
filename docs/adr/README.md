@@ -65,3 +65,5 @@ proposed overlapping numbers. New ADRs take the next free number from this table
 | [0057](0057-update-and-rollback-model.md) | Update and rollback model | proposed | 091 |
 | [0058](0058-project-guess-gate.md) | Project-guess gate: name hit, or absolute floor plus 2x margin | proposed | 001 |
 | [0059](0059-recall-log-without-prompt-text.md) | Recall log: machine-local, bounded, no prompt text or hash | proposed | 002 |
+| [0060](0060-mv-limited-to-home.md) | `humona mv` moves only under HOME and edits only vault notes | proposed | 003 |
+| [0061](0061-similar-note-gate-without-bm25.md) | Similar-note gate: title overlap, equal title or warm cosine, never BM25 | proposed | 004 |

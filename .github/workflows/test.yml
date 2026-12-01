@@ -16,7 +16,8 @@ jobs:
       matrix:
         # The four platforms of PRD-000 section 9.7: Linux x64, macOS arm64, Windows x64, macOS x64.
         # macos-15-intel is the GitHub-hosted Intel label; PRD-000 Q3 confirms it at P1 start.
-        os: [ubuntu-latest, macos-latest, windows-latest, macos-15-intel]
+        # ubuntu-24.04, not -latest: Ubuntu 26.04 runners have no Python 3.9 (seen 2026-12-01).
+        os: [ubuntu-24.04, macos-latest, windows-latest, macos-15-intel]
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v5
@@ -27,7 +28,7 @@ jobs:
       - run: python tests/test_humona.py
       - run: python -m unittest discover -s tests/unit
       - run: python tools/docs_lint.py
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.python == '3.12'
 
   # The install the README and AGENTS.md promise, run on a profile that has never seen this tool.
   # It lives in its own job because the installer writes to the user profile (and on Windows edits

@@ -1,0 +1,24 @@
+{
+ "schema": 1,
+ "path": "<tmp>/docs/report.md",
+ "vault": [
+  {
+   "note": "3-LongTerm/Semantic/report-ref.md",
+   "line": 7,
+   "form": "~/"
+  },
+  {
+   "note": "3-LongTerm/Semantic/report-ref.md",
+   "line": 8,
+   "form": "$HOME/"
+  }
+ ],
+ "shared": [],
+ "outside": [
+  {
+   "path": "<tmp>/other/notes.md",
+   "line": 1,
+   "form": "~/"
+  }
+ ]
+}
